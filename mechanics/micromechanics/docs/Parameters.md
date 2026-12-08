@@ -180,6 +180,9 @@ $r_\mathrm{eq}$.
   wells and bonds that thermal noise breaks more easily**.
 - With 4 a relaxed cell kept its requested radius exactly, but growing cells became lumpy.
   *(cell scaling and growth notebooks)*
+- **Lower:** longer ranged, so the attraction of distant elements pulls a cell tighter. Below about 1.7 in 3D
+  and 1.4 in 2D (with the default cutoff) a close packing has no stable spacing and collapses, and the
+  builder refuses it.
 - **How to choose:** leave it at 2 unless there is a reason. It is shared by all cell types.
 
 ### Cutoff: `<micromechanics><cutoff_factor>`
@@ -191,6 +194,9 @@ $r_\mathrm{eq}$.
 
 - **Lower:** faster, and less accurate, as weak attraction at a distance is dropped. An element that gets
   further than this from everything is lost: nothing pulls it back.
+- **Higher:** more distant elements pull. At the default steepness this hardly matters (a packing in 3D
+  settles at $0.921\,r_\mathrm{eq}$ with a cutoff of 2 and $0.917\,r_\mathrm{eq}$ with 2.5 or 3), but at a low
+  steepness the far attraction can make a packing collapse (see Steepness).
 
 ### Thermal energy: `<micromechanics><thermal_energy>`
 
@@ -235,16 +241,29 @@ noise, the turns of motile cells and the placement of new elements when a cell g
 
 Reused from PhysiCell. This is a numerical parameter, not a physical one: results must not depend on it.
 
-- Forward Euler is stable only below
+- Forward Euler is stable only below about
 
-  $$\Delta t_\mathrm{max} = \frac{\eta}{4\kappa} \;\text{(3D)}, \qquad \frac{\eta}{3\kappa}\;\text{(2D)}$$
+  $$\frac{\eta}{4\kappa} \;\text{(3D)}, \qquad \frac{\eta}{3\kappa}\;\text{(2D)}$$
 
-  with $\eta$ the drag and $\kappa = 8\rho^2 \max(u, c)/r_\mathrm{eq}^2$ the stiffness of the stiffest pair of
-  the type. Beyond it the elements of a cell oscillate with growing amplitude and the cell flies apart.
+  with $\eta$ the drag and $\kappa$ the stiffness $V''$ of a bond of the type, taking the deeper of the two
+  wells $\max(u, c)$. Beyond it the elements of a cell never come to rest: they jitter by a good part of
+  their size in every step, and in 2D the cell spreads out. Far beyond it the positions blow up.
+- **$\kappa$ is taken where the elements of a cell actually sit**, not at $r_\mathrm{eq}$. Every element
+  attracts the others out to the cutoff, so a packing settles closer than $r_\mathrm{eq}$: with the default
+  steepness at $0.917\,r_\mathrm{eq}$ in 3D and $0.982\,r_\mathrm{eq}$ in 2D, the spacing at which the energy
+  of a close packing is lowest (`close_packing_spacing`). A bond there is 1.9 times (3D) and 1.17 times (2D)
+  stiffer than the $8\rho^2 u/r_\mathrm{eq}^2$ at $r_\mathrm{eq}$. With a steeper potential the difference
+  shrinks: at $\rho = 4$ it is 5% in 3D.
+- A finite cell can hold a few bonds tighter still. In relaxed cells of 64 to 512 elements the fastest
+  relaxation rate was up to 1.24 times this estimate, so the limit used is **3/4 of it**: a measured margin,
+  not a derived one. For the default type ($u = r_\mathrm{eq} = \eta = 1$, $\rho = 2$) the limit is 0.0031 in
+  3D. Cells of 61 to 128 elements came to rest up to 0.0041 and jittered from 0.0046 on; at 0.0078, the
+  value of the formula at $r_\mathrm{eq}$, their elements moved by up to half an $r_\mathrm{eq}$ per step.
 - `environment_builder` and `create_from_config` **refuse a timestep at or above that limit** and name the
   cell type and the limit. `largest_stable_timestep` returns it.
-- **How to choose:** a fifth of the limit or less. Stiffer cells, more elements per cell and smaller cells all
-  lower the limit.
+- **How to choose:** a fifth of the limit or less. Thermal noise, growth and neighbouring cells squeeze a
+  cell further, and the limit says nothing about accuracy. Stiffer cells, more elements per cell and smaller
+  cells all lower the limit.
 
 ## A way to calibrate
 

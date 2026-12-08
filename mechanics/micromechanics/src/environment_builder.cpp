@@ -1,29 +1,180 @@
 #include "micromechanics/environment_builder.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <numbers>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "config_reader.h"
+#include "micromechanics/pair_potential.h"
 #include "micromechanics/solver_registry.h"
 #include "micromechanics/vtk_serializer.h"
 
 namespace physicore::mechanics::micromechanics {
 
+namespace {
+
+// The smallest spacing searched, in units of the equilibrium distance. A packing whose energy keeps
+// falling down to it has no stable spacing: it collapses.
+constexpr real_t smallest_spacing = 0.5;
+
+// Squared distance from the origin to site (i, j, k) of the close packing of the dimension, in units of
+// the spacing, or a negative number if (i, j, k) is not a site
+real_t squared_site_distance(index_t dims, sindex_t i, sindex_t j, sindex_t k)
+{
+	const auto x = static_cast<real_t>(i);
+	const auto y = static_cast<real_t>(j);
+	const auto z = static_cast<real_t>(k);
+	if (dims == 1)
+	{
+		return x * x;
+	}
+	if (dims == 2)
+	{
+		// hexagonal packing: each row shifted by half a spacing against the one below
+		const real_t across = x + 0.5 * y;
+		const real_t up = 0.5 * std::numbers::sqrt3 * y;
+		return across * across + up * up;
+	}
+	// face-centred cubic packing: the integer points with an even sum, scaled to unit spacing
+	return (i + j + k) % 2 == 0 ? 0.5 * (x * x + y * y + z * z) : -1.0;
+}
+
+// Distances from one site of the close packing of the dimension to all others closer than radius, in
+// units of the spacing and in ascending order: the chain on a line, the hexagonal packing in the plane,
+// the face-centred cubic packing in space.
+std::vector<real_t> close_packing_distances(index_t dims, real_t radius)
+{
+	// far enough along every axis for each of the three lattices to cover the radius
+	const auto reach = static_cast<sindex_t>(std::ceil(2.0 * radius));
+	const sindex_t reach_j = dims >= 2 ? reach : 0;
+	const sindex_t reach_k = dims == 3 ? reach : 0;
+
+	std::vector<real_t> distances;
+	for (sindex_t i = -reach; i <= reach; ++i)
+	{
+		for (sindex_t j = -reach_j; j <= reach_j; ++j)
+		{
+			for (sindex_t k = -reach_k; k <= reach_k; ++k)
+			{
+				const real_t squared = squared_site_distance(dims, i, j, k);
+				if (squared > 0.0 && squared < radius * radius)
+				{
+					distances.push_back(std::sqrt(squared));
+				}
+			}
+		}
+	}
+	std::ranges::sort(distances);
+	return distances;
+}
+
+// Energy per element of the close packing with this spacing, in units of the well depth; the spacing
+// and the cutoff in units of the equilibrium distance, the distances in units of the spacing
+real_t close_packing_energy(const std::vector<real_t>& distances, real_t spacing, const simulation_parameters& params)
+{
+	const pair_potential potential { .well_depth = 1.0,
+									 .equilibrium_distance = 1.0,
+									 .steepness = params.steepness,
+									 .cutoff_distance = params.cutoff_factor };
+	real_t energy = 0.0;
+	for (const real_t distance : distances)
+	{
+		const real_t r = spacing * distance;
+		if (r >= params.cutoff_factor)
+		{
+			break;
+		}
+		energy += potential_energy(potential, r * r);
+	}
+	return 0.5 * energy; // each pair is shared by two elements
+}
+
+// Stiffness V'' of a pair at distance r, in units of the well depth and the equilibrium distance. With
+// t = exp(steepness (1 - r^2)), V' = -4 steepness r t (t - 1) and dt/dr = -2 steepness r t.
+real_t pair_stiffness(real_t r, real_t steepness)
+{
+	const real_t t = std::exp(steepness * (1.0 - r * r));
+	return 4.0 * steepness * t * (steepness * r * r * (4.0 * t - 2.0) - (t - 1.0));
+}
+
+} // namespace
+
+real_t close_packing_spacing(const simulation_parameters& params, index_t dims)
+{
+	if (dims < 1 || dims > 3)
+	{
+		throw std::invalid_argument("The dimension must be 1, 2 or 3");
+	}
+
+	const std::vector<real_t> distances = close_packing_distances(dims, params.cutoff_factor / smallest_spacing);
+	const auto energy = [&](real_t spacing) { return close_packing_energy(distances, spacing, params); };
+
+	// Golden-section search between the smallest spacing and the equilibrium distance. Beyond the
+	// equilibrium distance every pair attracts, so the energy only rises there.
+	const real_t ratio = 0.5 * (std::sqrt(5.0) - 1.0);
+	real_t lower = smallest_spacing;
+	real_t upper = 1.0;
+	real_t left = upper - ratio * (upper - lower);
+	real_t right = lower + ratio * (upper - lower);
+	real_t energy_left = energy(left);
+	real_t energy_right = energy(right);
+	while (upper - lower > 1e-10)
+	{
+		if (energy_left < energy_right)
+		{
+			upper = right;
+			right = left;
+			energy_right = energy_left;
+			left = upper - ratio * (upper - lower);
+			energy_left = energy(left);
+		}
+		else
+		{
+			lower = left;
+			left = right;
+			energy_left = energy_right;
+			right = lower + ratio * (upper - lower);
+			energy_right = energy(right);
+		}
+	}
+	const real_t spacing = 0.5 * (lower + upper);
+
+	if (spacing < smallest_spacing + 1e-3 || !(pair_stiffness(spacing, params.steepness) > 0.0))
+	{
+		std::ostringstream message;
+		message << "With steepness " << params.steepness << " and cutoff factor " << params.cutoff_factor
+				<< " a close packing of elements in " << dims
+				<< "D has no stable spacing: the attraction of distant elements collapses it. Use a larger "
+				   "steepness or a smaller cutoff factor";
+		throw std::invalid_argument(message.str());
+	}
+	return spacing;
+}
+
 real_t largest_stable_timestep(const cell_type& type, const simulation_parameters& params, index_t dims)
 {
+	// the bond stiffness at the spacing at which a close packing is at rest, not at the equilibrium
+	// distance: the attraction of the neighbours beyond the nearest pulls the packing together
+	const real_t spacing = close_packing_spacing(params, dims);
 	const real_t well_depth = std::max(type.intra_well_depth, type.inter_well_depth);
-	const real_t stiffness = 8.0 * well_depth * params.steepness * params.steepness
+	const real_t stiffness = well_depth * pair_stiffness(spacing, params.steepness)
 							 / (type.equilibrium_distance * type.equilibrium_distance);
 
-	// largest eigenvalue of the stiffness matrix of a close packing, in units of the pair stiffness
+	// largest eigenvalue of the stiffness matrix of a close packing, in units of the bond stiffness
 	const real_t largest_eigenvalue = 2.0 * (static_cast<real_t>(dims) + 1.0); // 4, 6, 8
 
-	return 2.0 * type.drag_coefficient / (largest_eigenvalue * stiffness);
+	// A finite cell can hold a few bonds tighter than the bulk packing. The largest rate measured in
+	// relaxed cells of 64 to 512 elements was 1.24 times the bulk estimate; this margin covers it.
+	constexpr real_t margin = 0.75;
+
+	return margin * 2.0 * type.drag_coefficient / (largest_eigenvalue * stiffness);
 }
 
 void environment_builder::set_time_step(real_t time_step) { timestep = time_step; }

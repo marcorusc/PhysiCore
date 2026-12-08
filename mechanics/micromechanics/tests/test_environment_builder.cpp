@@ -1,13 +1,17 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
 #include "micromechanics/environment_builder.h"
+#include "micromechanics/pair_potential.h"
 #include "micromechanics/solver_registry.h"
 
 // The builder puts an environment together and refuses what cannot work, among it a timestep beyond
@@ -41,17 +45,147 @@ real_t reach_of_first_cell(environment& env)
 	}
 	return furthest;
 }
+
+// Energy per element of the face-centred cubic packing with this spacing, summed here independently of
+// the library: the integer points with an even sum, scaled to unit spacing
+real_t fcc_energy(real_t spacing, const simulation_parameters& params)
+{
+	const pair_potential potential { .well_depth = 1.0,
+									 .equilibrium_distance = 1.0,
+									 .steepness = params.steepness,
+									 .cutoff_distance = params.cutoff_factor };
+	real_t energy = 0.0;
+	for (int i = -8; i <= 8; ++i)
+	{
+		for (int j = -8; j <= 8; ++j)
+		{
+			for (int k = -8; k <= 8; ++k)
+			{
+				if ((i + j + k) % 2 == 0 && (i != 0 || j != 0 || k != 0))
+				{
+					energy += potential_energy(potential, spacing * spacing * 0.5 * (i * i + j * j + k * k));
+				}
+			}
+		}
+	}
+	return 0.5 * energy;
+}
+
+struct relaxation
+{
+	real_t reach_at_start;
+	real_t reach_at_end;
+	real_t last_step; // largest move of any element in the last step
+};
+
+// Places a cell of the default type with this many elements at the centre and runs it for 3000 steps of
+// this timestep. Reach and step are infinite if the positions stopped being finite.
+relaxation relax_one_cell(index_t dims, index_t elements, real_t timestep)
+{
+	// by hand and not with the builder, which would refuse the larger steps
+	const std::array<real_t, 3> centre = { 0.0, 0.0, 0.0 };
+	environment env({ dims, { -50, -50, -50 }, { 50, 50, 50 }, { 10, 10, 10 } }, timestep);
+	env.create_cell(std::span<const real_t>(centre.data(), dims), elements);
+	env.solver = solver_registry::instance().get("openmp_solver");
+	env.solver->initialize(env);
+	const real_t at_start = reach_of_first_cell(env);
+	constexpr real_t infinity = std::numeric_limits<real_t>::infinity();
+	try
+	{
+		env.solver->solve(env, 2999);
+		std::vector<std::vector<real_t>> before;
+		for (index_t i = 0; i < env.agents->size(); ++i)
+		{
+			const auto position = env.agents->get_agent_at(i)->position();
+			before.emplace_back(position.begin(), position.end());
+		}
+		env.solver->solve(env, 1);
+
+		real_t last_step = 0.0;
+		for (index_t i = 0; i < env.agents->size(); ++i)
+		{
+			const auto position = env.agents->get_agent_at(i)->position();
+			real_t squared = 0.0;
+			for (std::size_t d = 0; d < position.size(); ++d)
+			{
+				squared += (position[d] - before[i][d]) * (position[d] - before[i][d]);
+			}
+			last_step = std::max(last_step, std::sqrt(squared));
+		}
+		return { .reach_at_start = at_start, .reach_at_end = reach_of_first_cell(env), .last_step = last_step };
+	}
+	catch (const std::runtime_error&)
+	{
+		// the solver stops when a position is no longer finite
+		return { .reach_at_start = at_start, .reach_at_end = infinity, .last_step = infinity };
+	}
+}
+
+// A relaxed cell is at rest: its elements move by far less than this in a step. Beyond the limit they
+// never settle and move by 0.03 to 1 equilibrium distances in every step; below it, by 2e-3 at most.
+constexpr real_t at_rest = 0.01;
 } // namespace
 
-TEST(StableTimestepTest, FollowsDragOverStiffnessWithTheFactorOfTheDimension)
+TEST(ClosePackingSpacingTest, IsWhereTheEnergyOfTheFccPackingIsLowest)
 {
-	const simulation_parameters params; // steepness 2
-	cell_type type;						// well depth 1, equilibrium distance 1, drag 1
+	const simulation_parameters params; // steepness 2, cutoff factor 2.5
 
-	// pair stiffness 8 * 1 * 2^2 / 1^2 = 32
-	EXPECT_DOUBLE_EQ(largest_stable_timestep(type, params, 1), 1.0 / (2.0 * 32.0));
-	EXPECT_DOUBLE_EQ(largest_stable_timestep(type, params, 2), 1.0 / (3.0 * 32.0));
-	EXPECT_DOUBLE_EQ(largest_stable_timestep(type, params, 3), 1.0 / (4.0 * 32.0));
+	// the attraction of the neighbours beyond the nearest pulls the packing in to 0.917
+	const real_t spacing = close_packing_spacing(params, 3);
+	EXPECT_NEAR(spacing, 0.9166, 1e-4);
+	EXPECT_GT(fcc_energy(spacing - 0.01, params), fcc_energy(spacing, params));
+	EXPECT_GT(fcc_energy(spacing + 0.01, params), fcc_energy(spacing, params));
+
+	// fewer neighbours pull less: the hexagonal packing and the chain stay closer to the equilibrium distance
+	EXPECT_NEAR(close_packing_spacing(params, 2), 0.9819, 1e-4);
+	EXPECT_NEAR(close_packing_spacing(params, 1), 0.9975, 1e-4);
+
+	// a steeper potential reaches less far, so the spacing approaches the equilibrium distance
+	simulation_parameters steep;
+	steep.steepness = 8.0;
+	EXPECT_NEAR(close_packing_spacing(steep, 3), 1.0, 1e-4);
+	EXPECT_LT(close_packing_spacing(steep, 3), 1.0);
+}
+
+TEST(ClosePackingSpacingTest, APackingThatCollapsesIsRefused)
+{
+	// below a steepness of about 1.7 in space the attraction of the distant elements wins
+	simulation_parameters soft;
+	soft.steepness = 1.5;
+	EXPECT_THROW(close_packing_spacing(soft, 3), std::invalid_argument);
+	EXPECT_THROW(largest_stable_timestep(cell_type {}, soft, 3), std::invalid_argument);
+
+	// in the plane, with fewer neighbours, the packing still holds at that steepness
+	EXPECT_NO_THROW(close_packing_spacing(soft, 2));
+
+	// a shorter cutoff leaves less to pull: the same steepness holds in space too
+	soft.cutoff_factor = 1.5;
+	EXPECT_NO_THROW(close_packing_spacing(soft, 3));
+
+	environment_builder builder = builder_with_domain();
+	builder.set_time_step(1e-6);
+	simulation_parameters collapsing;
+	collapsing.steepness = 1.5;
+	builder.set_parameters(collapsing);
+	EXPECT_THROW(builder.build(), std::invalid_argument);
+}
+
+TEST(StableTimestepTest, AtLargeSteepnessIsThreeQuartersOfTheLimitAtTheEquilibriumDistance)
+{
+	simulation_parameters params;
+	params.steepness = 8.0;
+	const cell_type type; // well depth 1, equilibrium distance 1, drag 1
+
+	// pair stiffness at the equilibrium distance 8 * 1 * 8^2 / 1^2 = 512
+	EXPECT_NEAR(largest_stable_timestep(type, params, 1), 0.75 / (2.0 * 512.0), 0.01 * 0.75 / (2.0 * 512.0));
+	EXPECT_NEAR(largest_stable_timestep(type, params, 2), 0.75 / (3.0 * 512.0), 0.01 * 0.75 / (3.0 * 512.0));
+	EXPECT_NEAR(largest_stable_timestep(type, params, 3), 0.75 / (4.0 * 512.0), 0.01 * 0.75 / (4.0 * 512.0));
+}
+
+TEST(StableTimestepTest, ScalesWithDragOverWellDepthAndTheSquareOfTheSize)
+{
+	const simulation_parameters params;
+	cell_type type;
 
 	// twice the drag allows twice the step; four times the well depth a quarter; twice the size four times
 	const real_t reference = largest_stable_timestep(type, params, 3);
@@ -83,42 +217,38 @@ class StableTimestepDimsTest : public ::testing::TestWithParam<index_t>
 
 INSTANTIATE_TEST_SUITE_P(Dimensions, StableTimestepDimsTest, ::testing::Values(2, 3));
 
-TEST_P(StableTimestepDimsTest, CellHoldsBelowTheLimitAndFliesApartAboveIt)
+TEST_P(StableTimestepDimsTest, CellComesToRestBelowTheLimitAndNeverSettlesAboveIt)
 {
 	const index_t dims = GetParam();
-	const cell_type type;
-	const real_t limit = largest_stable_timestep(type, simulation_parameters {}, dims);
-	const std::array<real_t, 3> centre = { 0.0, 0.0, 0.0 };
+	const real_t limit = largest_stable_timestep(cell_type {}, simulation_parameters {}, dims);
 	const index_t elements = dims == 2 ? 61 : 87; // four rings of a disc, five shells of a ball
 
-	const auto reach_after = [&](real_t timestep) {
-		// by hand and not with the builder, which would refuse the larger step
-		environment env({ dims, { -50, -50, -50 }, { 50, 50, 50 }, { 10, 10, 10 } }, timestep);
-		env.create_cell(std::span<const real_t>(centre.data(), dims), elements);
-		env.solver = solver_registry::instance().get("openmp_solver");
-		env.solver->initialize(env);
-		const real_t at_start = reach_of_first_cell(env);
-		try
-		{
-			env.solver->solve(env, 3000);
-		}
-		catch (const std::runtime_error&)
-		{
-			// the solver stops when a position is no longer finite
-			return std::array<real_t, 2> { at_start, std::numeric_limits<real_t>::infinity() };
-		}
-		return std::array<real_t, 2> { at_start, reach_of_first_cell(env) };
-	};
+	// below the limit, up to the limit itself, the cell relaxes a little and comes to rest
+	for (const real_t fraction : { 0.5, 1.0 })
+	{
+		const relaxation stable = relax_one_cell(dims, elements, fraction * limit);
+		EXPECT_LT(stable.reach_at_end, 1.1 * stable.reach_at_start) << fraction;
+		EXPECT_GT(stable.reach_at_end, 0.7 * stable.reach_at_start) << fraction;
+		EXPECT_LT(stable.last_step, at_rest) << fraction;
+	}
 
-	// well below the limit the cell relaxes a little and stays what it is
-	const auto stable = reach_after(0.5 * limit);
-	EXPECT_LT(stable[1], 1.1 * stable[0]);
-	EXPECT_GT(stable[1], 0.7 * stable[0]);
+	// Well above it the fastest mode of the packing flips sign every step and grows until the
+	// nonlinearity of the potential caps it: the elements jitter by a good part of their size for good.
+	// (In the plane the cell also spreads out; in space it mostly jitters in place.)
+	const relaxation unstable = relax_one_cell(dims, elements, 2.0 * limit);
+	EXPECT_GT(unstable.last_step, 10.0 * at_rest);
+}
 
-	// above it the elements oscillate with growing amplitude until they are out of each other's reach:
-	// the cell ends scattered over a region much larger than itself
-	const auto unstable = reach_after(2.0 * limit);
-	EXPECT_GT(unstable[1], 1.5 * unstable[0]);
+TEST(StableTimestepTest, ACellComesToRestAtTheLimitThatTheStiffnessAtTheEquilibriumDistanceWouldHaveExceeded)
+{
+	// The limit used to take the bond stiffness at the equilibrium distance, 8 * 1 * 2^2 / 1^2 = 32, and
+	// gave 1 / (4 * 32) in space. A relaxed ball sits closer than that, where its bonds are stiffer, and
+	// never came to rest at that step.
+	const real_t limit = largest_stable_timestep(cell_type {}, simulation_parameters {}, 3);
+	const real_t limit_at_equilibrium_distance = 1.0 / (4.0 * 32.0);
+
+	EXPECT_LT(relax_one_cell(3, 87, limit).last_step, at_rest);
+	EXPECT_GT(relax_one_cell(3, 87, limit_at_equilibrium_distance).last_step, 10.0 * at_rest);
 }
 
 TEST(EnvironmentBuilderTest, BuildsAnEnvironmentThatIsReadyToRun)
@@ -180,13 +310,15 @@ TEST(EnvironmentBuilderTest, RefusesToBuildWithoutDomainOrTimestep)
 
 TEST(EnvironmentBuilderTest, RefusesATimestepBeyondTheStabilityLimitAndSaysWhichTypeAndHowLarge)
 {
-	// the default type allows 1 / 128 = 0.0078125 in three dimensions
+	// the default type allows 0.0031 in three dimensions
+	const simulation_parameters params;
+	ASSERT_GT(largest_stable_timestep(cell_type {}, params, 3), 0.003);
 	environment_builder fine = builder_with_domain();
-	fine.set_time_step(0.007);
+	fine.set_time_step(0.003);
 	EXPECT_NO_THROW(fine.build());
 
 	environment_builder builder = builder_with_domain();
-	builder.set_time_step(0.007);
+	builder.set_time_step(0.003);
 	builder.add_cell_type(cell_type {});
 	cell_type stiff;
 	stiff.name = "stiff";
@@ -201,13 +333,18 @@ TEST(EnvironmentBuilderTest, RefusesATimestepBeyondTheStabilityLimitAndSaysWhich
 	catch (const std::invalid_argument& e)
 	{
 		const std::string message = e.what();
+		std::ostringstream limit;
+		limit << largest_stable_timestep(stiff, params, 3);
 		EXPECT_NE(message.find("stiff"), std::string::npos) << message;
-		EXPECT_NE(message.find("0.00195"), std::string::npos) << message;
+		EXPECT_NE(message.find(limit.str()), std::string::npos) << message;
 	}
 
-	// the same timestep is fine on a line, where the limit is twice as high... for the default type only
+	// a step refused in space is fine on a line, where an element has two neighbours instead of twelve
+	environment_builder space = builder_with_domain(3);
+	space.set_time_step(0.008);
+	EXPECT_THROW(space.build(), std::invalid_argument);
 	environment_builder line = builder_with_domain(1);
-	line.set_time_step(0.012);
+	line.set_time_step(0.008);
 	EXPECT_NO_THROW(line.build());
 }
 
