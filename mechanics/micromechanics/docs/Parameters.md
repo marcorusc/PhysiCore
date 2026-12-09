@@ -178,8 +178,9 @@ $r_\mathrm{eq}$.
   neighbours' neighbours.
 - At a given cell stiffness the well depth goes as $1/\rho^2$, so a steeper potential means **shallower
   wells and bonds that thermal noise breaks more easily**.
-- With 4 a relaxed cell kept its requested radius exactly, but growing cells became lumpy.
-  *(cell scaling and growth notebooks)*
+- With 4 a relaxed cell kept its requested radius exactly. A cell that doubles its volume stays compact
+  at 2 and at 4 (radius 1.26 and 1.31 times the start, against 1.26 for a compact ball).
+  *(cell scaling notebook, solver growth tests)*
 - **Lower:** longer ranged, so the attraction of distant elements pulls a cell tighter. Below about 1.7 in 3D
   and 1.4 in 2D (with the default cutoff) a close packing has no stable spacing and collapses, and the
   builder refuses it.
@@ -222,7 +223,8 @@ $r_\mathrm{eq}$.
 ### Seed: `<micromechanics><random_seed>`
 
 The same seed gives the same simulation bit for bit, whatever the number of threads. It feeds the thermal
-noise, the turns of motile cells and the placement of new elements when a cell grows.
+noise, the turns of motile cells, and in a growing cell which element takes each increment and the axis
+along which an element splits.
 
 ### Walls: `<options><virtual_wall_at_domain_edge>`
 
@@ -236,6 +238,33 @@ noise, the turns of motile cells and the placement of new elements when a cell g
   of the element's own type and never attracts. *(domain walls notebook)*
 - Without walls the size of the domain plays no role.
 - The domain has whole-number bounds, and cells must start inside it.
+
+### Growth: `growth_granularity` and `split_duration`
+
+| | |
+|---|---|
+| Symbols | $m$, $\tau$ |
+| Defaults | $m = 16$, $\tau = 5$ relaxation times |
+| Code | `simulation_parameters::growth_granularity`, `simulation_parameters::split_duration` |
+| Settings file | not read: set them in code |
+
+- A cell grows by volume: `environment::grow_cell(cell, volume)` takes a volume in units of the element
+  volume $v_0$ of the cell's type and hands it out in increments of $v_0/m$, each to an element chosen at
+  random. An element of size $s = 1 + k/m$ has the radius $s^{1/d}\,r_\mathrm{eq}/2$; at $s = 2$ it
+  splits into two elements of $v_0$ along the direction with the most room. A remainder smaller than one
+  increment waits for the next call.
+- **$m$:** with $m = 1$ an element jumps from $v_0$ to $2v_0$ and splits at once, without first pushing its
+  neighbours aside; that gave the least room at a split and the stiffest cells during growth. $m = 16$
+  was best on both counts and costs nothing but an integer per element; $m = 4$ is nearly as good.
+- **$\tau$:** the daughters of a split start $p_0 r_\mathrm{eq}$ apart, $p_0 = 2^{1/d} - 1$, and their bond
+  lengthens to $r_\mathrm{eq}$ over $\tau$ relaxation times $\eta/\kappa$ of their type, with the stiffness
+  of the bond held constant, so the timestep limit does not change. 5 and 25 gave the same results.
+  **0** places the daughters at $r_\mathrm{eq}$ at once, which at a high steepness can kick their
+  neighbours out of the cell.
+- A daughter does not split again before its ramp is over: the increments drawn for it go to the other
+  elements of its cell.
+- **How to choose:** keep the defaults. The volume of a cell (`cell_interface::volume()`), its pressure and
+  where `divide_cell` cuts it all count the size of each element, so they do not depend on $m$.
 
 ### Timestep: `<overall><dt_mechanics>`
 
