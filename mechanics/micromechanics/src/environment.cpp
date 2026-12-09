@@ -323,6 +323,7 @@ index_t environment::grow_cell(index_t cell_index, real_t volume)
 		pending[cell_index] -= 1.0;
 		++growth_increments;
 
+		add_volume(cell_index, 1.0 / static_cast<real_t>(granularity));
 		index_t& increments = generic_agent_solver<agent>::retrieve_agent_data(*agents).size_increments[chosen];
 		++increments;
 		if (increments >= granularity)
@@ -475,6 +476,8 @@ index_t environment::split_element(index_t element, std::uint64_t seed, std::uin
 
 	agent_data& agent_values = generic_agent_solver<agent>::retrieve_agent_data(*agents);
 	agent_values.size_increments[element] = 0;
+	// create_agent() added the daughter's v0; the parent gives it up, so the volume of the cell is unchanged
+	add_volume(cell_index, -1.0);
 	if (start < 1.0)
 	{
 		agent_values.split_partners[element] = daughter_index;
@@ -530,10 +533,33 @@ cell_interface* environment::divide_cell(index_t cell_index, std::span<const rea
 		std::ranges::stable_sort(members, [&](index_t a, index_t b) { return projection(a) < projection(b); });
 	}
 
-	// the daughter takes the sub-agents furthest along the normal; both cells keep at least one
-	const auto count = static_cast<real_t>(members.size());
-	const auto daughter_count =
-		std::clamp<index_t>(static_cast<index_t>(std::llround(daughter_fraction * count)), 1, members.size() - 1);
+	// The daughter takes the sub-agents furthest along the normal, as many as bring its volume nearest to the
+	// fraction (on a tie the larger number); both cells keep at least one. Sizes are multiples of 1 / m and
+	// sum exactly, so with all sizes 1 this rounds fraction * count like std::llround.
+	const index_t daughter_count = [&] {
+		const agent_data& agent_values = generic_agent_solver<agent>::retrieve_agent_data(*agents);
+		real_t total = 0.0;
+		for (const index_t i : members)
+		{
+			total += element_size(agent_values.size_increments[i], params.growth_granularity);
+		}
+		const real_t target = daughter_fraction * total;
+
+		index_t best = 1;
+		real_t best_miss = std::numeric_limits<real_t>::max();
+		real_t taken = 0.0;
+		for (index_t count = 1; count < members.size(); ++count)
+		{
+			taken +=
+				element_size(agent_values.size_increments[members[members.size() - count]], params.growth_granularity);
+			if (std::abs(taken - target) <= best_miss)
+			{
+				best = count;
+				best_miss = std::abs(taken - target);
+			}
+		}
+		return best;
+	}();
 	const index_t parent_count = members.size() - daughter_count;
 
 	auto* daughter = create_cell(cells->get_agent_at(cell_index)->type_index());
@@ -561,6 +587,13 @@ cell_interface* environment::divide_cell(index_t cell_index, std::span<const rea
 	}
 	cell_values.agent_counts[cell_index] = parent_count;
 	cell_values.agent_counts[daughter_index] = daughter_count;
+	cell_values.volumes[cell_index] = 0.0;
+	cell_values.volumes[daughter_index] = 0.0;
+	for (const index_t i : members)
+	{
+		add_volume(agent_values.cell_indices[i],
+				   element_size(agent_values.size_increments[i], params.growth_granularity));
+	}
 
 	// both cells sit at the centres of mass of their sub-agents
 	const std::array<real_t, 3> parent_centre = centre_of(agent_values, staying, params.growth_granularity);
@@ -664,8 +697,20 @@ agent_interface* environment::create_agent(index_t cell_index)
 	new_agent->cell_index() = cell_index;
 
 	++generic_agent_solver<cell>::retrieve_agent_data(*cells).agent_counts[cell_index];
+	add_volume(cell_index, 1.0);
 
 	return new_agent;
+}
+
+void environment::add_volume(index_t cell_index, real_t sizes)
+{
+	if (cell_index >= cells->size())
+	{
+		return;
+	}
+	cell_data& cell_values = generic_agent_solver<cell>::retrieve_agent_data(*cells);
+	cell_values.volumes[cell_index] +=
+		sizes * element_volume(mesh.dims, cell_types.at(cell_values.type_indices[cell_index]).equilibrium_distance);
 }
 
 void environment::remove_agent(index_t agent_index)
@@ -675,10 +720,12 @@ void environment::remove_agent(index_t agent_index)
 		throw std::out_of_range("Invalid agent index");
 	}
 
-	const index_t cell_index = generic_agent_solver<agent>::retrieve_agent_data(*agents).cell_indices[agent_index];
+	const agent_data& agent_values = generic_agent_solver<agent>::retrieve_agent_data(*agents);
+	const index_t cell_index = agent_values.cell_indices[agent_index];
 	if (cell_index != no_cell)
 	{
 		--generic_agent_solver<cell>::retrieve_agent_data(*cells).agent_counts[cell_index];
+		add_volume(cell_index, -element_size(agent_values.size_increments[agent_index], params.growth_granularity));
 	}
 
 	agents->remove_at(agent_index);

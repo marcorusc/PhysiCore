@@ -167,27 +167,27 @@ void pressure_solver::accumulate(environment& e)
 	std::ranges::fill(cells.pressures, 0.0);
 
 	// Summed by one thread in sub-agent order, so the result does not depend on the number of threads.
-	// The number of sub-agents of every cell is counted here and not taken from the cell, so the
-	// pressure is right even if the stored count is out of date.
-	std::vector<index_t> counts(cells_count, 0);
+	// The volume of every cell, the sum of size * v0 over its sub-agents, is summed here and not taken
+	// from the cell, so the pressure is right even if the stored volume is out of date.
+	std::vector<real_t> total_sizes(cells_count, 0.0);
 	for (index_t i = 0; i < agents.agents_count; ++i)
 	{
 		const index_t c = agents.cell_indices[i];
 		if (c < cells_count)
 		{
 			cells.pressures[c] += virials_[i];
-			++counts[c];
+			total_sizes[c] += element_size(agents.size_increments[i], e.params.growth_granularity);
 		}
 	}
 
 	for (index_t c = 0; c < cells_count; ++c)
 	{
-		if (counts[c] == 0)
+		if (total_sizes[c] == 0.0)
 		{
 			continue;
 		}
-		const real_t volume = static_cast<real_t>(counts[c])
-							  * element_volume(dims, e.cell_types[cells.type_indices[c]].equilibrium_distance);
+		const real_t volume =
+			total_sizes[c] * element_volume(dims, e.cell_types[cells.type_indices[c]].equilibrium_distance);
 		cells.pressures[c] = -cells.pressures[c] / (static_cast<real_t>(dims) * volume);
 	}
 }

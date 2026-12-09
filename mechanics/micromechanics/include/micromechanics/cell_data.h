@@ -32,6 +32,8 @@ struct MICROMECHANICS_EXPORT cell_data
 	std::vector<real_t> velocities;
 	std::vector<index_t> agent_counts;
 	std::vector<real_t> pressures;
+	// Sum of the volumes of the sub-agents, size * v0 each
+	std::vector<real_t> volumes;
 
 	// Volume given to the cell by environment::grow_cell that is not yet handed out to its elements, in
 	// increments of v0 / growth_granularity

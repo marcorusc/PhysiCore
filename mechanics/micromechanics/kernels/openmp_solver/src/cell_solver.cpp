@@ -58,6 +58,8 @@ void cell_solver::update(environment& e)
 #pragma omp parallel for if (cells_count >= parallel_threshold)
 	for (index_t c = 0; c < cells_count; ++c)
 	{
+		cells.volumes[c] =
+			total_sizes[c] * element_volume(dims, e.cell_types[cells.type_indices[c]].equilibrium_distance);
 		if (cells.agent_counts[c] == 0)
 			continue;
 

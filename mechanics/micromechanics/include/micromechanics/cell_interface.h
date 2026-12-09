@@ -29,6 +29,10 @@ public:
 	// Pressure exerted on the cell by its surroundings: positive when compressed, negative when pulled
 	// outwards. Set by the solver from the forces of sub-agents outside the cell.
 	virtual real_t pressure() const = 0;
+	// Volume of the cell: the sum over its sub-agents of size * v0 (element_size.h). Kept up to date by
+	// the environment when sub-agents are created, removed, grown or moved to another cell, and
+	// recomputed by the solver at every step; a size set by hand counts from the next step on.
+	virtual real_t volume() const = 0;
 
 	virtual std::span<index_t> neighbors() = 0;
 };

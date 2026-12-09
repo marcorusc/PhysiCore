@@ -27,6 +27,7 @@ void cell_data::add()
 	velocities.resize(cells_count * dims, 0.0);
 	agent_counts.resize(cells_count, 0);
 	pressures.resize(cells_count, 0.0);
+	volumes.resize(cells_count, 0.0);
 	pending_growth.resize(cells_count, 0.0);
 
 	neighbor_cells.resize(cells_count);
@@ -58,6 +59,7 @@ void cell_data::remove_at(index_t position)
 		storage::move_vector(&velocities[position * dims], &velocities[last * dims], dims);
 		storage::move_scalar(&agent_counts[position], &agent_counts[last]);
 		storage::move_scalar(&pressures[position], &pressures[last]);
+		storage::move_scalar(&volumes[position], &volumes[last]);
 		storage::move_scalar(&pending_growth[position], &pending_growth[last]);
 
 		neighbor_cells[position] = std::move(neighbor_cells[last]);
@@ -79,6 +81,7 @@ void cell_data::remove_at(index_t position)
 	velocities.resize(cells_count * dims);
 	agent_counts.resize(cells_count);
 	pressures.resize(cells_count);
+	volumes.resize(cells_count);
 	pending_growth.resize(cells_count);
 
 	neighbor_cells.resize(cells_count);
