@@ -398,6 +398,77 @@ TEST(SplitTest, PartnersStayLinkedWhenSubAgentsAreRemovedAndMoved)
 	}
 }
 
+// ------------------------------------------------------------------------------ volume and division
+
+TEST(CellVolumeTest, VolumeFollowsTheSubAgentsThroughGrowthSplitsRemovalAndDivision)
+{
+	environment env = make_environment(3);
+	const real_t v0 = element_volume(3, env.cell_types[0].equilibrium_distance);
+	const std::array<real_t, 3> centre = { 0.0, 0.0, 0.0 };
+	env.create_cell(centre, 12);
+
+	auto* cell = env.cells->get_agent_at(0);
+	EXPECT_NEAR(cell->volume(), 12.0 * v0, 1e-12);
+
+	// growth, with the splits it causes
+	env.grow_cell(0, 20.5);
+	EXPECT_GT(env.agents->size(), 12U);
+	EXPECT_NEAR(cell->volume(), 32.5 * v0, 1e-12);
+	EXPECT_NEAR(cell->volume(), total_size(env, 0) * v0, 1e-12);
+
+	env.remove_agent(0);
+	EXPECT_NEAR(cell->volume(), total_size(env, 0) * v0, 1e-12);
+
+	const real_t before = cell->volume();
+	const std::vector<real_t> normal = { 1.0, 0.0, 0.0 };
+	auto* daughter = env.divide_cell(0, normal);
+	EXPECT_NEAR(env.cells->get_agent_at(0)->volume(), total_size(env, 0) * v0, 1e-12);
+	EXPECT_NEAR(daughter->volume(), total_size(env, 1) * v0, 1e-12);
+	EXPECT_NEAR(env.cells->get_agent_at(0)->volume() + daughter->volume(), before, 1e-12);
+}
+
+TEST(DivisionByVolumeTest, DaughterFractionCountsVolume)
+{
+	// four sub-agents on the x axis; the last one is nearly twice as large as the others
+	environment env = make_environment(3);
+	env.create_cell();
+	for (index_t i = 0; i < 4; ++i)
+	{
+		env.create_agent(0)->position()[0] = static_cast<real_t>(i);
+	}
+	env.agents->get_agent_at(3)->size_increments() = 15;
+	const std::vector<real_t> normal = { 1.0, 0.0, 0.0 };
+
+	// 40% of 4.9375 is 1.975: the large sub-agent alone (1.9375), where counting sub-agents would give two
+	env.divide_cell(0, normal, 0.4);
+	EXPECT_EQ(env.cells->get_agent_at(1)->agent_count(), index_t { 1 });
+	EXPECT_EQ(env.agents->get_agent_at(3)->cell_index(), index_t { 1 });
+	EXPECT_EQ(env.cells->get_agent_at(0)->agent_count(), index_t { 3 });
+}
+
+TEST(DivisionByVolumeTest, WithAllSizesOneTheDaughterGetsTheRoundedFractionOfTheSubAgents)
+{
+	// what divide_cell did before sizes existed: std::llround(fraction * count), clamped to [1, count - 1]
+	for (index_t count = 2; count < 10; ++count)
+	{
+		for (const real_t fraction : { 0.01, 0.1, 0.25, 0.3, 0.5, 0.625, 0.7, 0.75, 0.9, 0.99 })
+		{
+			environment env = make_environment(3);
+			env.create_cell();
+			for (index_t i = 0; i < count; ++i)
+			{
+				env.create_agent(0)->position()[0] = static_cast<real_t>(i);
+			}
+			const std::vector<real_t> normal = { 1.0, 0.0, 0.0 };
+			auto* daughter = env.divide_cell(0, normal, fraction);
+
+			const auto expected = std::clamp<index_t>(
+				static_cast<index_t>(std::llround(fraction * static_cast<real_t>(count))), 1, count - 1);
+			EXPECT_EQ(daughter->agent_count(), expected) << count << " " << fraction;
+		}
+	}
+}
+
 // --------------------------------------------------------------------------------------------- the ramp
 
 TEST(SplitRampTest, BondKeepsTheStiffnessOfAFullBondAllAlongTheRamp)

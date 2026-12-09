@@ -26,6 +26,8 @@ class vtk_agents_serializer : public vtk_serializer_base,
 	vtkSmartPointer<vtkIdTypeArray> cell_index_array = vtkSmartPointer<vtkIdTypeArray>::New();
 	vtkSmartPointer<vtkIdTypeArray> cell_type_array = vtkSmartPointer<vtkIdTypeArray>::New();
 	vtkSmartPointer<vtkRealArray> velocity_array = vtkSmartPointer<vtkRealArray>::New();
+	// size of every sub-agent: its volume in units of the element volume v0 of its type (element_size.h)
+	vtkSmartPointer<vtkRealArray> size_array = vtkSmartPointer<vtkRealArray>::New();
 
 public:
 	explicit vtk_agents_serializer(std::string_view output_dir);

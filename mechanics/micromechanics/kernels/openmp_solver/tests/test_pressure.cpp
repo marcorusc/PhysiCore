@@ -102,6 +102,26 @@ TEST_P(PressureTest, MatchesTheValueComputedByHand)
 	EXPECT_GT(env.cells->get_agent_at(0)->pressure(), 0.0);
 }
 
+TEST_P(PressureTest, VolumeIsTheSumOfTheSizesOfTheSubAgents)
+{
+	// The squeezed pair plus a third member, of size 1.5, far from everything: it adds 1.5 v0 to the
+	// volume of the cell and nothing to the virial, so the pressure falls by 2 / 3.5.
+	const index_t dims = GetParam();
+	environment reference = make_environment(dims);
+	add_squeezed_pair(reference, 0.8);
+	update_pressures(reference);
+
+	environment env = make_environment(dims);
+	add_squeezed_pair(env, 0.8);
+	auto* far = env.create_agent(0);
+	far->position()[0] = 40.0;
+	far->size_increments() = 8;
+	update_pressures(env);
+
+	const real_t expected = reference.cells->get_agent_at(0)->pressure() * 2.0 / 3.5;
+	EXPECT_NEAR(env.cells->get_agent_at(0)->pressure(), expected, 1e-12 * expected);
+}
+
 TEST_P(PressureTest, IsNegativeWhenTheNeighboursPullOutwards)
 {
 	const index_t dims = GetParam();

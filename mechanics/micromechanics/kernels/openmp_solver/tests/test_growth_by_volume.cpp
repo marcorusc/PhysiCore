@@ -148,6 +148,27 @@ void add_cell_about_to_split(environment& env)
 }
 } // namespace
 
+// ----------------------------------------------------------------------------------------- volume
+
+TEST(CellVolumeTest, SolverRecomputesTheVolumeFromTheSizes)
+{
+	environment env = make_environment(3, 0.001);
+	const std::array<real_t, 3> centre = { 0.0, 0.0, 0.0 };
+	env.create_cell(centre, 10);
+	for (index_t i = 0; i < env.agents->size(); ++i)
+	{
+		env.agents->get_agent_at(i)->size_increments() = i;
+	}
+
+	openmp_solver solver;
+	solver.initialize(env);
+	solver.solve(env, 1);
+
+	// 10 sub-agents with 0 + 1 + ... + 9 = 45 increments of 1/16
+	const real_t v0 = element_volume(3, env.cell_types[0].equilibrium_distance);
+	EXPECT_NEAR(env.cells->get_agent_at(0)->volume(), (10.0 + 45.0 / 16.0) * v0, 1e-12);
+}
+
 // ------------------------------------------------------------------------------------------- the ramp
 
 class SplitPairTest : public ::testing::TestWithParam<index_t>

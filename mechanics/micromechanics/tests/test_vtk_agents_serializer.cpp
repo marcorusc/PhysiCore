@@ -97,6 +97,7 @@ TEST_F(VtkMicromechanicsAgentsSerializerTest, WritesPositionsAndAllArrays)
 
 	auto* second = env.create_agent(0);
 	std::ranges::copy(std::array { -4.0, 5.0, -6.0 }, second->position().begin());
+	second->size_increments() = 4; // size 1 + 4/16
 
 	// a sub-agent that belongs to no cell
 	env.agents->create()->position()[0] = 9.0;
@@ -118,7 +119,7 @@ TEST_F(VtkMicromechanicsAgentsSerializerTest, WritesPositionsAndAllArrays)
 	expect_tuple(point, { 9.0, 0.0, 0.0 });
 
 	auto* point_data = grid->GetPointData();
-	ASSERT_EQ(point_data->GetNumberOfArrays(), 3);
+	ASSERT_EQ(point_data->GetNumberOfArrays(), 4);
 
 	auto* cell_index = vtkIdTypeArray::SafeDownCast(point_data->GetArray("cell_index"));
 	ASSERT_NE(cell_index, nullptr);
@@ -134,6 +135,12 @@ TEST_F(VtkMicromechanicsAgentsSerializerTest, WritesPositionsAndAllArrays)
 
 	expect_tuple(tuple_of(point_data, "velocity", 0), { 0.1, 0.2, 0.3 });
 	expect_tuple(tuple_of(point_data, "velocity", 1), { 0.0, 0.0, 0.0 });
+
+	auto* sizes = vtkRealArray::SafeDownCast(point_data->GetArray("size"));
+	ASSERT_NE(sizes, nullptr);
+	EXPECT_EQ(sizes->GetValue(0), 1.0);
+	EXPECT_EQ(sizes->GetValue(1), 1.25);
+	EXPECT_EQ(sizes->GetValue(2), 1.0);
 }
 
 TEST_F(VtkMicromechanicsAgentsSerializerTest, TwoDimensionalDataIsPaddedWithZeros)

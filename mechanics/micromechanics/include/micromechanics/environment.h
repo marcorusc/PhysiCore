@@ -119,10 +119,12 @@ public:
 	/**
 	 * @brief Divides the cell at cell_index in two; no sub-agent moves.
 	 *
-	 * A plane perpendicular to normal splits the sub-agents. The daughter_fraction of them that lies
-	 * furthest along normal becomes a new cell, which is returned; the rest stays in the original cell.
-	 * 0.5 divides symmetrically; 0.3 gives daughters holding 30% and 70% of the sub-agents. Each
-	 * daughter keeps at least one sub-agent. The new cell copies the properties of the original.
+	 * A plane perpendicular to normal splits the sub-agents. Those furthest along normal, holding as nearly
+	 * as possible the daughter_fraction of the cell's volume (on a tie, the larger part), become a new cell,
+	 * which is returned; the rest stays in the original cell. 0.5 divides symmetrically; 0.3 gives daughters
+	 * holding about 30% and 70% of the volume. When all sub-agents have size 1 this is the same fraction of
+	 * the sub-agents. Each daughter keeps at least one sub-agent. The new cell copies the properties of the
+	 * original.
 	 *
 	 * @throws std::invalid_argument if normal has the wrong size or is zero, daughter_fraction is not
 	 *         between 0 and 1, or the cell has fewer than two sub-agents
@@ -171,6 +173,9 @@ private:
 	// Splits the sub-agent at element, which has reached twice v0, in two and returns the index of the new
 	// one; seed and increment identify the random numbers to use
 	index_t split_element(index_t element, std::uint64_t seed, std::uint64_t increment);
+
+	// Adds sizes (in units of v0) to the stored volume of the cell at cell_index, if there is such a cell
+	void add_volume(index_t cell_index, real_t sizes);
 
 	// Axis of the split of the sub-agent at element: of growth_candidates random directions, the one on which
 	// the more crowded daughter has the most room
