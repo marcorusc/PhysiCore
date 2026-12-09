@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <micromechanics/counter_random.h>
+#include <micromechanics/element_size.h>
 
 #include "element_types.h"
 #include "parallel_threshold.h"
@@ -26,8 +27,9 @@ void position_solver::update(environment& e, std::span<const real_t> forces)
 	const real_t timestep = e.mechanics_timestep;
 	const bool noisy = e.params.thermal_energy > 0.0;
 
-	// per cell type: one over the drag of an element, and how far the noise moves it in one step.
-	// An element diffuses with D = thermal_energy / drag (Einstein relation).
+	// per cell type: one over the drag of an element of size 1, and how far the noise moves it in one
+	// step. An element diffuses with D = thermal_energy / drag (Einstein relation). An element of size s
+	// has s times that drag (element_size.h).
 	std::vector<real_t> inverse_drags;
 	std::vector<real_t> noise_amplitudes;
 	for (const cell_type& type : e.cell_types)
@@ -42,10 +44,12 @@ void position_solver::update(environment& e, std::span<const real_t> forces)
 	const index_t cells_count = cells.cells_count;
 	const std::uint64_t seed = e.params.random_seed;
 	const index_t step = step_;
+	const index_t granularity = e.params.growth_granularity;
 
 	real_t* positions = data.base_data.positions.data();
 	real_t* velocities = data.velocities.data();
 	const index_t* cell_indices = data.cell_indices.data();
+	const index_t* size_increments = data.size_increments.data();
 	const std::uint8_t* is_movable = cells.is_movable.data();
 	const std::uint8_t* is_motile = cells.is_motile.data();
 	const real_t* migration_speeds = cells.migration_speeds.data();
@@ -63,8 +67,9 @@ void position_solver::update(environment& e, std::span<const real_t> forces)
 		const bool movable = cell_index == no_cell || is_movable[cell_index] != 0;
 		const bool motile = cell_index != no_cell && is_motile[cell_index] != 0;
 		const index_t type = type_of_element(cell_index, type_indices, cells_count);
-		const real_t inverse_drag = inverse_drag_of_type[type];
-		const real_t noise_amplitude = noise_amplitude_of_type[type];
+		const real_t size = element_size(size_increments[i], granularity);
+		const real_t inverse_drag = inverse_drag_of_type[type] / size;
+		const real_t noise_amplitude = noise_amplitude_of_type[type] / std::sqrt(size);
 
 		for (index_t d = 0; d < dims; ++d)
 		{

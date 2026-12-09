@@ -1,6 +1,9 @@
 #include "cell_solver.h"
 
 #include <algorithm>
+#include <vector>
+
+#include <micromechanics/element_size.h>
 
 #include "parallel_threshold.h"
 
@@ -13,6 +16,7 @@ void cell_solver::update(environment& e)
 
 	const index_t dims = cells.dims;
 	const index_t cells_count = cells.cells_count;
+	const index_t granularity = e.params.growth_granularity;
 
 	std::ranges::fill(cells.agent_counts, 0);
 	for (index_t i = 0; i < agents.agents_count; ++i)
@@ -34,16 +38,20 @@ void cell_solver::update(environment& e)
 	}
 
 	// Summed by one thread in sub-agent order, so the result does not depend on the number of threads.
+	// Every sub-agent is weighted by its size, which is its volume in units of the v0 of its type.
+	std::vector<real_t> total_sizes(cells_count, 0.0);
 	for (index_t i = 0; i < agents.agents_count; ++i)
 	{
 		const index_t cell_index = agents.cell_indices[i];
 		if (cell_index >= cells_count)
 			continue;
 
+		const real_t size = element_size(agents.size_increments[i], granularity);
+		total_sizes[cell_index] += size;
 		for (index_t d = 0; d < dims; ++d)
 		{
-			cells.positions[cell_index * dims + d] += agents.base_data.positions[i * dims + d];
-			cells.velocities[cell_index * dims + d] += agents.velocities[i * dims + d];
+			cells.positions[cell_index * dims + d] += size * agents.base_data.positions[i * dims + d];
+			cells.velocities[cell_index * dims + d] += size * agents.velocities[i * dims + d];
 		}
 	}
 
@@ -53,11 +61,11 @@ void cell_solver::update(environment& e)
 		if (cells.agent_counts[c] == 0)
 			continue;
 
-		const real_t inverse_count = 1.0 / static_cast<real_t>(cells.agent_counts[c]);
+		const real_t inverse_total = 1.0 / total_sizes[c];
 		for (index_t d = 0; d < dims; ++d)
 		{
-			cells.positions[c * dims + d] *= inverse_count;
-			cells.velocities[c * dims + d] *= inverse_count;
+			cells.positions[c * dims + d] *= inverse_total;
+			cells.velocities[c * dims + d] *= inverse_total;
 		}
 	}
 }

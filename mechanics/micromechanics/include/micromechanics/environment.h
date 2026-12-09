@@ -99,9 +99,10 @@ public:
 	/**
 	 * @brief Unit vector along which the cell at cell_index is most stretched.
 	 *
-	 * An axis has no direction of its own; the vector is returned with its largest component positive.
-	 * For a cell with fewer than two sub-agents, or one that is not stretched at all, the result is a
-	 * valid unit vector without further meaning.
+	 * This is the principal axis of the sub-agent positions, each weighted by its volume (element_size.h),
+	 * about the centre of mass. An axis has no direction of its own; the vector is returned with its largest component
+	 * positive. For a cell with fewer than two sub-agents, or one that is not stretched at all, the result is a valid
+	 * unit vector without further meaning.
 	 */
 	std::vector<real_t> longest_axis(index_t cell_index);
 
