@@ -74,19 +74,8 @@ public:
 	cell_interface* create_cell_of_type(index_t type_index, std::span<const real_t> centre, index_t elements_count);
 
 	/**
-	 * @brief Grows the cell at cell_index by one sub-agent.
-	 *
-	 * Candidate positions are tried, each one equilibrium distance (of the cell's type) from a randomly chosen
-	 * sub-agent of the cell in a random direction, until one has almost a full equilibrium distance of room around it;
-	 * failing that, the one with the most room is used. The new sub-agent therefore never starts on top of another one.
-	 * The random choices depend only on params.random_seed and on the number of growth events so far.
-	 *
-	 * Element parameters are not changed: a cell with twice the sub-agents has twice the volume.
-	 */
-	agent_interface* grow_cell(index_t cell_index);
-
-	/**
-	 * @brief Adds volume to the cell at cell_index, in units of the element volume v0 of its type.
+	 * @brief Adds volume to the cell at cell_index, in units of the element volume v0 of its type; by default
+	 *        one v0.
 	 *
 	 * The volume is handed out to the sub-agents of the cell in increments of v0 / params.growth_granularity,
 	 * each to a sub-agent chosen at random, which grows by it (element_size.h). A remainder smaller than one
@@ -114,7 +103,7 @@ public:
 	 * @throws std::out_of_range if there is no such cell
 	 * @throws std::invalid_argument if volume is negative or not finite, or the growth granularity is 0
 	 */
-	index_t grow_cell(index_t cell_index, real_t volume);
+	index_t grow_cell(index_t cell_index, real_t volume = 1.0);
 
 	/**
 	 * @brief Divides the cell at cell_index in two; no sub-agent moves.
@@ -163,9 +152,6 @@ public:
 	std::vector<cell_type> cell_types = { cell_type {} };
 
 private:
-	// number of grow_cell() calls so far; with the seed it identifies the random choices of a call
-	index_t growth_events = 0;
-
 	// number of growth increments handed out so far; with the seed it identifies the random choices made for
 	// an increment
 	std::uint64_t growth_increments = 0;

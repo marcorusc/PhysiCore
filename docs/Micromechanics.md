@@ -9,7 +9,7 @@ description: "Guide to the sub-cellular element implementation of the mechanics 
 # Micromechanics Implementation
 {: .no_toc }
 
-Micromechanics is PhysiCore's sub-cellular element implementation of the mechanics module. A cell is not one particle but a cluster of elements held together by a short-range potential, so cells have a shape, deform against each other, and can grow and divide by gaining and splitting elements.
+Micromechanics is PhysiCore's sub-cellular element implementation of the mechanics module. A cell is not one particle but a cluster of elements held together by a short-range potential, so cells have a shape, deform against each other, and can grow and divide: elements swell as the cell gains volume, split in two when they have doubled, and a cell divides by splitting its elements between two cells.
 
 ## Table of Contents
 {: .no_toc .text-delta }
@@ -62,7 +62,7 @@ The well inside a cell ($u_t$) is deeper than the well between cells ($c_t$), wh
 | Feature | In short |
 |---|---|
 | Scaling | `scale_to_elements` turns the radius, stiffness and damping of a cell into element values for any number of elements (three dimensions) |
-| Growth | `grow_cell` adds one element next to the cell |
+| Growth | `grow_cell` adds volume to a cell; its elements swell and split when they have doubled |
 | Division | `divide_cell` splits the elements of a cell by a plane, at any ratio |
 | Motility | a persistent random walk of the cell: speed, persistence time, bias |
 | Pressure | the virial of the forces from outside a cell, positive under compression |
@@ -191,10 +191,11 @@ builder.add_cell_type(second);
 ### Growth and Division
 
 ```cpp
-// one more element for the first cell
-env->grow_cell(0);
+// one element volume v0 more for the first cell (grow_cell(0) is the same);
+// a growth rate is applied by passing rate * timestep at every step
+env->grow_cell(0, 1.0);
 
-// divide it across its longest axis; the daughter gets 30% of the elements
+// divide it across its longest axis; the daughter gets 30% of the volume
 const auto axis = env->longest_axis(0);
 cell_interface* daughter = env->divide_cell(0, axis, 0.3);
 ```
