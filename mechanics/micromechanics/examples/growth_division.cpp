@@ -1,7 +1,8 @@
 // A single cell grows and divides for a few generations. In every generation each cell doubles its
 // volume, one element volume at a time, and then divides across its longest axis.
 //
-// Prints the positions of all sub-agents after every growth phase and after every division as CSV.
+// Prints the positions and sizes (volume in units of v0, see element_size.h) of all sub-agents after every
+// growth phase and after every division as CSV.
 // With daughter_fraction 0.5 all cells stay about the same size; any other value gives a population of
 // cells of different sizes.
 //
@@ -101,7 +102,8 @@ struct simulation
 			const auto position = element->position();
 
 			std::cout << phase << ',' << generation << ',' << time << ',' << i << ',' << element->cell_index() << ','
-					  << position[0] << ',' << position[1] << ',' << position[2] << '\n';
+					  << position[0] << ',' << position[1] << ',' << position[2] << ','
+					  << element_size(element->size_increments(), env.params.growth_granularity) << '\n';
 		}
 	}
 
@@ -181,7 +183,7 @@ void run(const options& opts)
 	std::cout << "# daughter_fraction=" << opts.daughter_fraction << " generations=" << opts.generations
 			  << " birth_count=" << opts.birth_count << " steepness=" << params.steepness << " timestep=" << timestep
 			  << '\n';
-	std::cout << "phase,generation,time,agent,cell,x,y,z\n";
+	std::cout << "phase,generation,time,agent,cell,x,y,z,size\n";
 
 	sim.env.serialize_state(sim.time);
 	sim.relax(4);

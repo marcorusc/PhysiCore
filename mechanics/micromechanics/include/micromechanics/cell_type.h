@@ -31,7 +31,8 @@ struct cell_type
 {
 	std::string name = "default";
 
-	// Drag coefficient of one element: velocity = force / drag_coefficient
+	// Drag coefficient of one element: velocity = force / drag_coefficient. This and the values below are
+	// those of an element of volume v0; a larger element of a growing cell scales them (element_size.h).
 	real_t drag_coefficient = 1.0;
 
 	// Distance at which two elements of this type neither attract nor repel; an element can be
