@@ -5,6 +5,7 @@
 
 #include <micromechanics/cell_type.h>
 #include <micromechanics/domain_wall.h>
+#include <micromechanics/element_size.h>
 #include <micromechanics/pair_potential.h>
 
 #include "element_types.h"
@@ -17,11 +18,8 @@ namespace {
 struct pair_forces
 {
 	const real_t* positions;
-	const index_t* cell_indices;
-	const index_t* type_indices;
-	index_t cells_count;
 	index_t dims;
-	const interaction_table* table;
+	element_pairs pairs;
 
 	// Adds the force on sub-agent i due to sub-agent j to net_force
 	void add(index_t i, index_t j, std::array<real_t, 3>& net_force) const
@@ -34,13 +32,7 @@ struct pair_forces
 			squared_distance += difference[d] * difference[d];
 		}
 
-		const index_t type_i = type_of_element(cell_indices[i], type_indices, cells_count);
-		const bool same_cell = cell_indices[i] == cell_indices[j] && cell_indices[i] != no_cell;
-
-		const pair_interaction& interaction =
-			same_cell ? table->intra(type_i)
-					  : table->inter(type_i, type_of_element(cell_indices[j], type_indices, cells_count));
-		const real_t coefficient = force_coefficient(interaction, squared_distance);
+		const real_t coefficient = force_coefficient(pairs.interaction(i, j), squared_distance);
 
 		for (index_t d = 0; d < dims; ++d)
 		{
@@ -48,16 +40,6 @@ struct pair_forces
 		}
 	}
 };
-
-pair_forces make_pair_forces(const agent_data& data, const cell_data& cells, const interaction_table& table)
-{
-	return { .positions = data.base_data.positions.data(),
-			 .cell_indices = data.cell_indices.data(),
-			 .type_indices = cells.type_indices.data(),
-			 .cells_count = cells.cells_count,
-			 .dims = data.base_data.dims,
-			 .table = &table };
-}
 } // namespace
 
 void force_solver::compute(environment& e)
@@ -65,13 +47,18 @@ void force_solver::compute(environment& e)
 	const agent_data& data = generic_agent_solver<agent>::retrieve_agent_data(*e.agents);
 	const cell_data& cells = generic_agent_solver<cell>::retrieve_agent_data(*e.cells);
 	const interaction_table table(e.cell_types, e.params);
-	const pair_forces pairs = make_pair_forces(data, cells, table);
+	const std::vector<real_t> equilibrium_distances = equilibrium_distances_of(e.cell_types);
+	sizes_.update(data, e.params);
+	const pair_forces pairs { .positions = data.base_data.positions.data(),
+							  .dims = data.base_data.dims,
+							  .pairs =
+								  make_element_pairs(data, cells, table, sizes_, equilibrium_distances, e.params) };
 
 	const index_t agents_count = data.agents_count;
 	const index_t dims = pairs.dims;
 
-	// bins as wide as the longest reach of any pair of cell types
-	grid_.build(pairs.positions, agents_count, dims, table.largest_cutoff());
+	// bins as wide as the longest reach of any pair of cell types, for the largest element there is
+	grid_.build(pairs.positions, agents_count, dims, table.largest_cutoff() * sizes_.largest_scale());
 
 	forces_.resize(agents_count * dims);
 	real_t* forces = forces_.data();
@@ -122,6 +109,10 @@ void force_solver::add_wall_forces(environment& e)
 	const real_t* positions = data.base_data.positions.data();
 	const index_t* cell_indices = data.cell_indices.data();
 	const index_t* type_indices = cells.type_indices.data();
+	const index_t* increments = data.size_increments.data();
+	const real_t* sizes = sizes_.sizes();
+	const real_t* scales = sizes_.scales();
+	const real_t cutoff_factor = e.params.cutoff_factor;
 	const index_t cells_count = cells.cells_count;
 	const pair_potential* wall_of_type = walls.data();
 	real_t* forces = forces_.data();
@@ -129,7 +120,9 @@ void force_solver::add_wall_forces(environment& e)
 #pragma omp parallel for if (agents_count >= parallel_threshold)
 	for (index_t i = 0; i < agents_count; ++i)
 	{
-		const pair_potential& wall = wall_of_type[type_of_element(cell_indices[i], type_indices, cells_count)];
+		const pair_potential& of_type = wall_of_type[type_of_element(cell_indices[i], type_indices, cells_count)];
+		const pair_potential wall =
+			increments[i] == 0 ? of_type : sized_wall(of_type, sizes[i], scales[i], cutoff_factor);
 		for (index_t d = 0; d < dims; ++d)
 		{
 			forces[i * dims + d] +=
@@ -144,7 +137,12 @@ void force_solver::compute_brute_force(environment& e)
 	const agent_data& data = generic_agent_solver<agent>::retrieve_agent_data(*e.agents);
 	const cell_data& cells = generic_agent_solver<cell>::retrieve_agent_data(*e.cells);
 	const interaction_table table(e.cell_types, e.params);
-	const pair_forces pairs = make_pair_forces(data, cells, table);
+	const std::vector<real_t> equilibrium_distances = equilibrium_distances_of(e.cell_types);
+	sizes_.update(data, e.params);
+	const pair_forces pairs { .positions = data.base_data.positions.data(),
+							  .dims = data.base_data.dims,
+							  .pairs =
+								  make_element_pairs(data, cells, table, sizes_, equilibrium_distances, e.params) };
 
 	const index_t agents_count = data.agents_count;
 	const index_t dims = pairs.dims;

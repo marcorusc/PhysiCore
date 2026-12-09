@@ -24,6 +24,10 @@ struct MICROMECHANICS_EXPORT agent_data
 
 	std::vector<real_t> velocities; // agents_count * dims
 
+	// Volume of every element beyond that of its type, in increments of v0 / growth_granularity; see
+	// element_size.h. A new element has none.
+	std::vector<index_t> size_increments;
+
 	explicit agent_data(physicore::base_agent_data& base_data);
 
 	void add();

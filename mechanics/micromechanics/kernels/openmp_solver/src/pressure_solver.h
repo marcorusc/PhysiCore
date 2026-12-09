@@ -6,6 +6,7 @@
 #include <common/types.h>
 #include <micromechanics/environment.h>
 
+#include "element_pairs.h"
 #include "neighbor_grid.h"
 
 namespace physicore::mechanics::micromechanics::kernels::openmp_solver {
@@ -41,6 +42,7 @@ class pressure_solver : private generic_agent_solver<agent>, private generic_age
 	// contribution of every sub-agent to the virial of its cell
 	std::vector<real_t> virials_;
 	neighbor_grid grid_;
+	element_sizes sizes_;
 
 	// Adds the walls of the domain to the virials, if they are on
 	void add_walls(environment& e);
