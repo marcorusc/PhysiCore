@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <random>
 #include <tuple>
@@ -197,6 +198,107 @@ TEST(ElementSizeSolverTest, WallPushesALargeElementFromFurtherAway)
 	const std::vector<real_t> forces = forces_of(env);
 	EXPECT_EQ(forces[0], 0.0);
 	EXPECT_GT(forces[3], 0.0);
+}
+
+// ------------------------------------------------------------------------------------- drag and noise
+
+TEST(ElementSizeSolverTest, ElementIsDraggedInProportionToItsVolume)
+{
+	environment env = make_environment(3, 0.01);
+	env.cell_types[0].drag_coefficient = 2.0;
+	env.create_cell();
+	auto* small = add_agent(env, 0, { 0.0, 0.0, 0.0 });
+	auto* large = add_agent(env, 0, { 0.8, 0.0, 0.0 });
+	large->size_increments() = 16;
+
+	const std::vector<real_t> forces = forces_of(env);
+	ASSERT_GT(forces[3], 0.0);
+
+	openmp_solver solver;
+	solver.initialize(env);
+	solver.solve(env, 1);
+
+	// velocity = F / (eta s): the pair forces are equal and opposite, so the large element moves half as fast
+	EXPECT_DOUBLE_EQ(small->velocity()[0], forces[0] / 2.0);
+	EXPECT_DOUBLE_EQ(large->velocity()[0], forces[3] / (2.0 * 2.0));
+	EXPECT_DOUBLE_EQ(large->velocity()[0], -0.5 * small->velocity()[0]);
+	EXPECT_DOUBLE_EQ(large->position()[0], 0.8 + 0.01 * forces[3] / 4.0);
+}
+
+TEST(ElementSizeSolverTest, ElementDiffusesInverselyToItsVolume)
+{
+	// Free elements, half of them of size 2: D = kT / (eta s) (Einstein relation), so the mean squared
+	// displacement 2 * dims * D * t of the large ones is half that of the small ones.
+	const index_t elements = 4000;
+	const real_t thermal_energy = 0.16;
+	const real_t timestep = 0.01;
+	const index_t steps = 100;
+
+	environment env = make_environment(3, timestep);
+	env.params.thermal_energy = thermal_energy;
+	env.cell_types[0].inter_well_depth = 0.0;
+	for (index_t i = 0; i < elements; ++i)
+	{
+		auto* element = env.agents->create();
+		element->position()[0] = 10.0 * static_cast<real_t>(i);
+		element->size_increments() = i % 2 == 0 ? 0 : 16;
+	}
+
+	openmp_solver solver;
+	solver.solve(env, steps);
+
+	// elements of each size
+	const real_t per_size = 0.5 * static_cast<real_t>(elements);
+	std::array<real_t, 2> mean_squared_displacement {};
+	for (index_t i = 0; i < elements; ++i)
+	{
+		const auto position = env.agents->get_agent_at(i)->position();
+		const real_t dx = position[0] - 10.0 * static_cast<real_t>(i);
+		mean_squared_displacement.at(i % 2) +=
+			(dx * dx + position[1] * position[1] + position[2] * position[2]) / per_size;
+	}
+
+	const real_t of_size_one = 2.0 * 3.0 * thermal_energy * timestep * static_cast<real_t>(steps);
+	EXPECT_NEAR(mean_squared_displacement[0], of_size_one, 0.1 * of_size_one);
+	EXPECT_NEAR(mean_squared_displacement[1], 0.5 * of_size_one, 0.1 * 0.5 * of_size_one);
+}
+
+// -------------------------------------------------------------------------------------- cell centre
+
+TEST(ElementSizeSolverTest, CellSitsAtTheCentreOfMassOfItsVolume)
+{
+	// one element of size 1 at 0 and one of size 2 at 3: the centre is two thirds of the way to the larger
+	environment env = make_environment(3, 0.001);
+	auto* cell = env.create_cell();
+	add_agent(env, 0, { 0.0, 1.0, 0.0 });
+	add_agent(env, 0, { 3.0, 1.0, 0.0 })->size_increments() = 16;
+	env.agents->get_agent_at(0)->velocity()[0] = 3.0;
+
+	cell_solver cells;
+	cells.update(env);
+
+	EXPECT_DOUBLE_EQ(cell->position()[0], 2.0);
+	EXPECT_DOUBLE_EQ(cell->position()[1], 1.0);
+	// the velocity of that centre
+	EXPECT_DOUBLE_EQ(cell->velocity()[0], 1.0);
+}
+
+TEST(ElementSizeSolverTest, LongestAxisWeighsElementsByTheirVolume)
+{
+	// Two elements on the x axis and two a little further out on the y axis. Of equal size, the cell is
+	// longest along y; if those on x have twice the volume, it is longest along x.
+	for (const index_t increments : { 0, 16 })
+	{
+		environment env = make_environment(3, 0.001);
+		env.create_cell();
+		add_agent(env, 0, { -1.0, 0.0, 0.0 })->size_increments() = increments;
+		add_agent(env, 0, { 1.0, 0.0, 0.0 })->size_increments() = increments;
+		add_agent(env, 0, { 0.0, -1.2, 0.0 });
+		add_agent(env, 0, { 0.0, 1.2, 0.0 });
+
+		const std::vector<real_t> axis = env.longest_axis(0);
+		EXPECT_NEAR(std::abs(axis[increments == 0 ? 1 : 0]), 1.0, 1e-9) << increments;
+	}
 }
 
 } // namespace physicore::mechanics::micromechanics::kernels::openmp_solver::tests

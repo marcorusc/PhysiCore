@@ -14,6 +14,7 @@
 
 #include "micromechanics/cell_placement.h"
 #include "micromechanics/counter_random.h"
+#include "micromechanics/element_size.h"
 
 namespace physicore::mechanics::micromechanics {
 
@@ -131,17 +132,24 @@ std::vector<index_t> members_of(const agent_data& agents, index_t cell_index)
 	return members;
 }
 
-// Mean position of the given sub-agents
-std::array<real_t, 3> centre_of(const agent_data& agents, const std::vector<index_t>& members)
+// Centre of mass of the given sub-agents: their mean position, each weighted by its size
+std::array<real_t, 3> centre_of(const agent_data& agents, const std::vector<index_t>& members, index_t granularity)
 {
 	const index_t dims = agents.base_data.dims;
+
+	real_t total_size = 0.0;
+	for (const index_t i : members)
+	{
+		total_size += element_size(agents.size_increments[i], granularity);
+	}
 
 	std::array<real_t, 3> centre {};
 	for (const index_t i : members)
 	{
+		const real_t size = element_size(agents.size_increments[i], granularity);
 		for (index_t d = 0; d < dims; ++d)
 		{
-			centre.at(d) += agents.base_data.positions[i * dims + d] / static_cast<real_t>(members.size());
+			centre.at(d) += size * agents.base_data.positions[i * dims + d] / total_size;
 		}
 	}
 	return centre;
@@ -323,8 +331,8 @@ cell_interface* environment::divide_cell(index_t cell_index, std::span<const rea
 	cell_values.agent_counts[daughter_index] = daughter_count;
 
 	// both cells sit at the centres of mass of their sub-agents
-	const std::array<real_t, 3> parent_centre = centre_of(agent_values, staying);
-	const std::array<real_t, 3> daughter_centre = centre_of(agent_values, leaving);
+	const std::array<real_t, 3> parent_centre = centre_of(agent_values, staying, params.growth_granularity);
+	const std::array<real_t, 3> daughter_centre = centre_of(agent_values, leaving, params.growth_granularity);
 	std::ranges::copy_n(parent_centre.begin(), static_cast<std::ptrdiff_t>(dims), parent->position().begin());
 	std::ranges::copy_n(daughter_centre.begin(), static_cast<std::ptrdiff_t>(dims), daughter->position().begin());
 
@@ -349,16 +357,17 @@ std::vector<real_t> environment::longest_axis(index_t cell_index)
 		return axis;
 	}
 
-	// covariance of the sub-agent positions
-	const std::array<real_t, 3> centre = centre_of(agent_values, members);
+	// covariance of the sub-agent positions, each weighted by its size like the centre of mass
+	const std::array<real_t, 3> centre = centre_of(agent_values, members, params.growth_granularity);
 	std::array<std::array<real_t, 3>, 3> covariance {};
 	for (const index_t i : members)
 	{
+		const real_t size = element_size(agent_values.size_increments[i], params.growth_granularity);
 		for (index_t a = 0; a < dims; ++a)
 		{
 			for (index_t b = 0; b < dims; ++b)
 			{
-				covariance.at(a).at(b) += (agent_values.base_data.positions[i * dims + a] - centre.at(a))
+				covariance.at(a).at(b) += size * (agent_values.base_data.positions[i * dims + a] - centre.at(a))
 										  * (agent_values.base_data.positions[i * dims + b] - centre.at(b));
 			}
 		}
