@@ -23,4 +23,6 @@ std::span<real_t> agent::velocity()
 	return { &data.velocities[this->index * dims], dims };
 }
 
+index_t& agent::size_increments() { return data.size_increments[this->index]; }
+
 } // namespace physicore::mechanics::micromechanics

@@ -1,13 +1,12 @@
 #include "pressure_solver.h"
 
 #include <algorithm>
-#include <numbers>
 
 #include <micromechanics/cell_type.h>
 #include <micromechanics/domain_wall.h>
+#include <micromechanics/element_size.h>
 #include <micromechanics/pair_potential.h>
 
-#include "element_types.h"
 #include "parallel_threshold.h"
 
 namespace physicore::mechanics::micromechanics::kernels::openmp_solver {
@@ -17,17 +16,14 @@ namespace {
 struct outside_forces
 {
 	const real_t* positions;
-	const index_t* cell_indices;
 	const real_t* cell_positions;
-	const index_t* type_indices;
-	index_t cells_count;
 	index_t dims;
-	const interaction_table* table;
+	element_pairs pairs;
 
 	// (x_i - X_c) . F_ij for sub-agent i of cell c and a sub-agent j that is not in that cell
 	real_t virial(index_t i, index_t j) const
 	{
-		const index_t c = cell_indices[i];
+		const index_t c = pairs.cell_indices[i];
 
 		real_t squared_distance = 0.0;
 		real_t projection = 0.0;
@@ -39,25 +35,9 @@ struct outside_forces
 		}
 
 		// the force on i is force_coefficient * (x_i - x_j)
-		const pair_interaction& interaction =
-			table->inter(type_indices[c], type_of_element(cell_indices[j], type_indices, cells_count));
-		return force_coefficient(interaction, squared_distance) * projection;
+		return force_coefficient(pairs.interaction(i, j), squared_distance) * projection;
 	}
 };
-
-// Volume that one sub-agent takes in a close packing at the equilibrium distance
-real_t volume_per_element(index_t dims, real_t equilibrium_distance)
-{
-	switch (dims)
-	{
-		case 1:
-			return equilibrium_distance;
-		case 2:
-			return 0.5 * std::numbers::sqrt3 * equilibrium_distance * equilibrium_distance;
-		default:
-			return equilibrium_distance * equilibrium_distance * equilibrium_distance / std::numbers::sqrt2;
-	}
-}
 } // namespace
 
 void pressure_solver::update(environment& e)
@@ -69,15 +49,15 @@ void pressure_solver::update(environment& e)
 	const index_t dims = agents.base_data.dims;
 
 	const interaction_table table(e.cell_types, e.params);
+	const std::vector<real_t> equilibrium_distances = equilibrium_distances_of(e.cell_types);
+	sizes_.update(agents, e.params);
 	const outside_forces pairs { .positions = agents.base_data.positions.data(),
-								 .cell_indices = agents.cell_indices.data(),
 								 .cell_positions = cells.positions.data(),
-								 .type_indices = cells.type_indices.data(),
-								 .cells_count = cells.cells_count,
 								 .dims = dims,
-								 .table = &table };
+								 .pairs = make_element_pairs(agents, cells, table, sizes_, equilibrium_distances,
+															 e.params) };
 
-	grid_.build(pairs.positions, agents_count, dims, table.largest_cutoff());
+	grid_.build(pairs.positions, agents_count, dims, table.largest_cutoff() * sizes_.largest_scale());
 
 	virials_.resize(agents_count);
 	real_t* virials = virials_.data();
@@ -89,10 +69,10 @@ void pressure_solver::update(environment& e)
 	{
 		real_t virial = 0.0;
 
-		if (pairs.cell_indices[i] < cells_count)
+		if (pairs.pairs.cell_indices[i] < cells_count)
 		{
 			grid.visit_candidates(pairs.positions + i * dims, [&pairs, &virial, i](index_t j) {
-				if (pairs.cell_indices[i] != pairs.cell_indices[j])
+				if (pairs.pairs.cell_indices[i] != pairs.pairs.cell_indices[j])
 				{
 					virial += pairs.virial(i, j);
 				}
@@ -114,25 +94,25 @@ void pressure_solver::update_brute_force(environment& e)
 	const index_t agents_count = agents.agents_count;
 
 	const interaction_table table(e.cell_types, e.params);
+	const std::vector<real_t> equilibrium_distances = equilibrium_distances_of(e.cell_types);
+	sizes_.update(agents, e.params);
 	const outside_forces pairs { .positions = agents.base_data.positions.data(),
-								 .cell_indices = agents.cell_indices.data(),
 								 .cell_positions = cells.positions.data(),
-								 .type_indices = cells.type_indices.data(),
-								 .cells_count = cells.cells_count,
 								 .dims = agents.base_data.dims,
-								 .table = &table };
+								 .pairs = make_element_pairs(agents, cells, table, sizes_, equilibrium_distances,
+															 e.params) };
 
 	virials_.assign(agents_count, 0.0);
 
 	for (index_t i = 0; i < agents_count; ++i)
 	{
-		if (pairs.cell_indices[i] >= cells.cells_count)
+		if (pairs.pairs.cell_indices[i] >= cells.cells_count)
 		{
 			continue;
 		}
 		for (index_t j = 0; j < agents_count; ++j)
 		{
-			if (pairs.cell_indices[i] != pairs.cell_indices[j])
+			if (pairs.pairs.cell_indices[i] != pairs.pairs.cell_indices[j])
 			{
 				virials_[i] += pairs.virial(i, j);
 			}
@@ -163,7 +143,11 @@ void pressure_solver::add_walls(environment& e)
 		{
 			continue;
 		}
-		const pair_potential wall = wall_potential(e.cell_types[cells.type_indices[c]], e.params);
+		const pair_potential of_type = wall_potential(e.cell_types[cells.type_indices[c]], e.params);
+		const pair_potential wall =
+			agents.size_increments[i] == 0
+				? of_type
+				: sized_wall(of_type, sizes_.sizes()[i], sizes_.scales()[i], e.params.cutoff_factor);
 		for (index_t d = 0; d < dims; ++d)
 		{
 			const real_t position = agents.base_data.positions[i * dims + d];
@@ -205,7 +189,7 @@ void pressure_solver::accumulate(environment& e)
 			continue;
 		}
 		const real_t volume = static_cast<real_t>(counts[c])
-							  * volume_per_element(dims, e.cell_types[cells.type_indices[c]].equilibrium_distance);
+							  * element_volume(dims, e.cell_types[cells.type_indices[c]].equilibrium_distance);
 		cells.pressures[c] = -cells.pressures[c] / (static_cast<real_t>(dims) * volume);
 	}
 }

@@ -7,6 +7,7 @@
 #include <common/types.h>
 #include <micromechanics/environment.h>
 
+#include "element_pairs.h"
 #include "neighbor_grid.h"
 
 namespace physicore::mechanics::micromechanics::kernels::openmp_solver {
@@ -14,8 +15,8 @@ namespace physicore::mechanics::micromechanics::kernels::openmp_solver {
 /**
  * @brief Net force on every sub-agent: the pair forces and, if the domain has walls, the wall force.
  *
- * Which potential acts between two sub-agents depends on their cells and on the types of those cells,
- * see interaction_table in cell_type.h.
+ * Which potential acts between two sub-agents depends on their cells, on the types of those cells and on
+ * the sizes of the two sub-agents, see interaction_table in cell_type.h and element_size.h.
  *
  * compute() finds interaction partners through a uniform grid, so its cost grows linearly with the
  * number of sub-agents at fixed density. compute_brute_force() visits every pair and is the reference
@@ -29,6 +30,7 @@ class force_solver : private generic_agent_solver<agent>, private generic_agent_
 {
 	std::vector<real_t> forces_;
 	neighbor_grid grid_;
+	element_sizes sizes_;
 
 	// Adds the force of the domain walls, if they are on
 	void add_wall_forces(environment& e);

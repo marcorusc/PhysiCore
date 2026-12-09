@@ -13,6 +13,10 @@ void check(const cell_type& type, const simulation_parameters& params)
 	{
 		throw std::invalid_argument("Steepness and cutoff factor must be positive");
 	}
+	if (params.growth_granularity == 0)
+	{
+		throw std::invalid_argument("The growth granularity must be at least 1");
+	}
 	if (!(type.drag_coefficient > 0.0) || !(type.equilibrium_distance > 0.0) || !(type.intra_well_depth > 0.0))
 	{
 		throw std::invalid_argument("Cell type '" + type.name

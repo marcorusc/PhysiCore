@@ -15,6 +15,7 @@ void agent_data::add()
 
 	cell_indices.resize(agents_count, no_cell);
 	velocities.resize(agents_count * dims, 0.0);
+	size_increments.resize(agents_count, 0);
 }
 
 void agent_data::remove_at(index_t position)
@@ -30,12 +31,14 @@ void agent_data::remove_at(index_t position)
 	{
 		physicore::base_agent_data::move_scalar(&cell_indices[position], &cell_indices[last]);
 		physicore::base_agent_data::move_vector(&velocities[position * dims], &velocities[last * dims], dims);
+		physicore::base_agent_data::move_scalar(&size_increments[position], &size_increments[last]);
 	}
 
 	agents_count = last;
 
 	cell_indices.resize(agents_count);
 	velocities.resize(agents_count * dims);
+	size_increments.resize(agents_count);
 }
 
 } // namespace physicore::mechanics::micromechanics

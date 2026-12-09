@@ -37,6 +37,12 @@ struct simulation_parameters
 	// Walls at the faces of the domain (the bounding box of the mesh) that push elements back in, see
 	// domain_wall.h. Off by default: elements then move freely and the size of the domain plays no role.
 	bool domain_walls = false;
+
+	// Number m of increments in which an element grows from the volume v0 of its type to twice that, where
+	// it splits (see element_size.h). With m = 1 an element doubles in one go; with a large m all elements
+	// of a cell grow together and split at nearly the same time. The default lets an element swell
+	// gradually and push its neighbours aside before it splits.
+	index_t growth_granularity = 16;
 };
 
 } // namespace physicore::mechanics::micromechanics

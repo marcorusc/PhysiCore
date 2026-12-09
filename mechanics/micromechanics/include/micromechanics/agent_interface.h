@@ -25,6 +25,10 @@ public:
 	virtual index_t& cell_index() = 0;
 
 	virtual std::span<real_t> velocity() = 0;
+
+	/// Volume of the element beyond that of its type, in increments of v0 / growth_granularity: its size
+	/// is 1 + size_increments() / growth_granularity, see element_size.h
+	virtual index_t& size_increments() = 0;
 };
 
 } // namespace physicore::mechanics::micromechanics
