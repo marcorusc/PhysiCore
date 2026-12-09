@@ -101,6 +101,31 @@ void position_solver::update(environment& e, std::span<const real_t> forces)
 
 	wall_stops_ += stops;
 	++step_;
+
+	advance_split_ramps(data, timestep);
+}
+
+void position_solver::advance_split_ramps(agent_data& data, real_t timestep)
+{
+	const index_t agents_count = data.agents_count;
+	index_t* partners = data.split_partners.data();
+	real_t* times = data.split_ramp_times.data();
+
+	// Both daughters of a split start with the same time and lose the same amount per step, so a pair
+	// ends its ramp in the same step on both sides.
+#pragma omp parallel for if (agents_count >= parallel_threshold)
+	for (index_t i = 0; i < agents_count; ++i)
+	{
+		if (partners[i] == no_agent)
+			continue;
+
+		times[i] -= timestep;
+		if (times[i] <= 0.0)
+		{
+			times[i] = 0.0;
+			partners[i] = no_agent;
+		}
+	}
 }
 
 } // namespace physicore::mechanics::micromechanics::kernels::openmp_solver

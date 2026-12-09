@@ -33,6 +33,10 @@ struct MICROMECHANICS_EXPORT cell_data
 	std::vector<index_t> agent_counts;
 	std::vector<real_t> pressures;
 
+	// Volume given to the cell by environment::grow_cell that is not yet handed out to its elements, in
+	// increments of v0 / growth_granularity
+	std::vector<real_t> pending_growth;
+
 	std::vector<std::vector<index_t>> neighbor_cells;
 };
 

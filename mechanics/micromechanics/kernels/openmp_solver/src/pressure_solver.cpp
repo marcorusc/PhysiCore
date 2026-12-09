@@ -49,13 +49,12 @@ void pressure_solver::update(environment& e)
 	const index_t dims = agents.base_data.dims;
 
 	const interaction_table table(e.cell_types, e.params);
-	const std::vector<real_t> equilibrium_distances = equilibrium_distances_of(e.cell_types);
+	const type_values types(e.cell_types, e.params);
 	sizes_.update(agents, e.params);
 	const outside_forces pairs { .positions = agents.base_data.positions.data(),
 								 .cell_positions = cells.positions.data(),
 								 .dims = dims,
-								 .pairs = make_element_pairs(agents, cells, table, sizes_, equilibrium_distances,
-															 e.params) };
+								 .pairs = make_element_pairs(agents, cells, table, sizes_, types, e.params) };
 
 	grid_.build(pairs.positions, agents_count, dims, table.largest_cutoff() * sizes_.largest_scale());
 
@@ -94,13 +93,12 @@ void pressure_solver::update_brute_force(environment& e)
 	const index_t agents_count = agents.agents_count;
 
 	const interaction_table table(e.cell_types, e.params);
-	const std::vector<real_t> equilibrium_distances = equilibrium_distances_of(e.cell_types);
+	const type_values types(e.cell_types, e.params);
 	sizes_.update(agents, e.params);
 	const outside_forces pairs { .positions = agents.base_data.positions.data(),
 								 .cell_positions = cells.positions.data(),
 								 .dims = agents.base_data.dims,
-								 .pairs = make_element_pairs(agents, cells, table, sizes_, equilibrium_distances,
-															 e.params) };
+								 .pairs = make_element_pairs(agents, cells, table, sizes_, types, e.params) };
 
 	virials_.assign(agents_count, 0.0);
 

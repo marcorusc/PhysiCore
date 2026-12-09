@@ -30,6 +30,9 @@ namespace physicore::mechanics::micromechanics::kernels::openmp_solver {
  * If the domain has walls, a sub-agent that ends the step outside the domain is put back on the face
  * it crossed. The wall force normally keeps sub-agents inside (see domain_wall.h); this is the guard
  * for a push or a noise kick stronger than the wall. wall_stops() counts how often it was needed.
+ *
+ * After the move, the time left of every ramp after a split (see environment::grow_cell) goes down by
+ * the timestep; a ramp with no time left ends, and its two sub-agents interact as any other pair.
  */
 class position_solver : private generic_agent_solver<agent>, private generic_agent_solver<cell>
 {
@@ -37,6 +40,8 @@ class position_solver : private generic_agent_solver<agent>, private generic_age
 	index_t step_ = 0;
 
 	index_t wall_stops_ = 0;
+
+	static void advance_split_ramps(agent_data& data, real_t timestep);
 
 public:
 	// Number of times a sub-agent was put back on a wall, summed over all updates and axes
