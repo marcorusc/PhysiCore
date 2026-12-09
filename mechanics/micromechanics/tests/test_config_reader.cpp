@@ -50,6 +50,8 @@ struct settings
         <cutoff_factor>2.2</cutoff_factor>
         <thermal_energy>0.04</thermal_energy>
         <random_seed>77</random_seed>
+        <growth_granularity>8</growth_granularity>
+        <split_duration>2.5</split_duration>
     </micromechanics>)";
 
 	// the cell of Sandersius and Newman (2008): a sphere of radius 10 has the volume 4188.79
@@ -181,6 +183,8 @@ TEST_F(ConfigReaderTest, ReadsDomainTimestepWallsAndSharedParameters)
 	EXPECT_DOUBLE_EQ(config.params.cutoff_factor, 2.2);
 	EXPECT_DOUBLE_EQ(config.params.thermal_energy, 0.04);
 	EXPECT_EQ(config.params.random_seed, 77U);
+	EXPECT_EQ(config.params.growth_granularity, index_t { 8 });
+	EXPECT_DOUBLE_EQ(config.params.split_duration, 2.5);
 
 	EXPECT_FALSE(config.cell_positions_file.has_value());
 }
@@ -268,6 +272,8 @@ TEST_F(ConfigReaderTest, OptionalPartsHaveDefaults)
 	EXPECT_DOUBLE_EQ(config.params.steepness, 2.0);
 	EXPECT_DOUBLE_EQ(config.params.cutoff_factor, 2.5);
 	EXPECT_DOUBLE_EQ(config.params.thermal_energy, 0.0);
+	EXPECT_EQ(config.params.growth_granularity, index_t { 16 });
+	EXPECT_DOUBLE_EQ(config.params.split_duration, 5.0);
 	EXPECT_EQ(config.cell_types[0].adhesion_affinities, (std::vector<real_t> { 1.0, 1.0 }));
 	EXPECT_NEAR(config.cell_types[0].inter_well_depth, 0.5 * config.cell_types[0].intra_well_depth, 1e-12);
 }
@@ -352,6 +358,21 @@ TEST_F(ConfigReaderTest, RefusesValuesThatMakeNoSenseAndNamesTheCellType)
 				  replace(s.micromechanics, "<steepness>3", "<steepness>0");
 			  })).find("steepness"),
 			  std::string::npos);
+	for (const char* granularity :
+		 { "<growth_granularity>0", "<growth_granularity>-4", "<growth_granularity>2.5", "<growth_granularity>many" })
+	{
+		settings s;
+		replace(s.micromechanics, "<growth_granularity>8", granularity);
+		EXPECT_NE(error_of(s).find("growth_granularity"), std::string::npos) << granularity;
+	}
+	EXPECT_NE(error_of(with([](settings& s) {
+				  replace(s.micromechanics, "<split_duration>2.5", "<split_duration>-1");
+			  })).find("split_duration"),
+			  std::string::npos);
+	EXPECT_EQ(parse_simulation_config(write(with([](settings& s) {
+				  replace(s.micromechanics, "<split_duration>2.5", "<split_duration>0");
+			  }))).params.split_duration,
+			  0.0);
 	EXPECT_NE(error_of(with([](settings& s) { replace(s.overall, ">0.0001<", ">0<"); })).find("dt_mechanics"),
 			  std::string::npos);
 	EXPECT_NE(error_of(with([](settings& s) { replace(s.domain, "<x_max>40", "<x_max>-50"); })).find("<domain>"),
