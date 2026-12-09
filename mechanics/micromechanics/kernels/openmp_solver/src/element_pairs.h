@@ -56,7 +56,8 @@ public:
  * Elements of one cell interact through the intra-cellular well of its type, elements of different cells
  * through the inter-cellular one of their two types (interaction_table). If either element is larger than
  * its type's v0, the interaction is resized (sized_interaction in element_size.h); two elements of size 1
- * get the entry of the table as it is.
+ * get the entry of the table as it is. The two daughters of a recent split interact through the ramped
+ * bond (ramped_interaction in element_size.h), whether they are still in one cell or not.
  */
 struct element_pairs
 {
@@ -70,6 +71,11 @@ struct element_pairs
 	const real_t* scales;
 	const real_t* equilibrium_distances; // of every type
 	real_t cutoff_factor;
+
+	const index_t* split_partners;
+	const real_t* split_ramp_times;
+	const real_t* ramp_durations; // of every type
+	index_t dims;
 
 	index_t type_of(index_t i) const { return type_of_element(cell_indices[i], type_indices, cells_count); }
 
@@ -85,18 +91,39 @@ struct element_pairs
 		const index_t type_j = same ? type_i : type_of(j);
 
 		const pair_interaction& of_types = same ? table->intra(type_i) : table->inter(type_i, type_j);
-		if (increments[i] == 0 && increments[j] == 0)
+		const pair_interaction sized =
+			increments[i] == 0 && increments[j] == 0
+				? of_types
+				: sized_interaction(of_types, equilibrium_distances[type_i], equilibrium_distances[type_j], sizes[i],
+									sizes[j], scales[i], scales[j], cutoff_factor);
+		if (split_partners[i] != j)
 		{
-			return of_types;
+			return sized;
 		}
-		return sized_interaction(of_types, equilibrium_distances[type_i], equilibrium_distances[type_j], sizes[i],
-								 sizes[j], scales[i], scales[j], cutoff_factor);
+		const real_t fraction = split_ramp_fraction(split_ramp_times[i], ramp_durations[type_i], dims);
+		return ramped_interaction(sized, fraction, cutoff_factor);
 	}
 };
 
-// The pairs of the given elements and cells; equilibrium_distances holds the value of every cell type
+// Values of every cell type that the interactions need, in the order of the types
+struct type_values
+{
+	std::vector<real_t> equilibrium_distances;
+	std::vector<real_t> ramp_durations;
+
+	type_values(const std::vector<cell_type>& types, const simulation_parameters& params)
+	{
+		for (const cell_type& type : types)
+		{
+			equilibrium_distances.push_back(type.equilibrium_distance);
+			ramp_durations.push_back(split_ramp_duration(type, params));
+		}
+	}
+};
+
+// The pairs of the given elements and cells
 inline element_pairs make_element_pairs(const agent_data& data, const cell_data& cells, const interaction_table& table,
-										const element_sizes& sizes, const std::vector<real_t>& equilibrium_distances,
+										const element_sizes& sizes, const type_values& types,
 										const simulation_parameters& params)
 {
 	return { .cell_indices = data.cell_indices.data(),
@@ -106,20 +133,12 @@ inline element_pairs make_element_pairs(const agent_data& data, const cell_data&
 			 .increments = data.size_increments.data(),
 			 .sizes = sizes.sizes(),
 			 .scales = sizes.scales(),
-			 .equilibrium_distances = equilibrium_distances.data(),
-			 .cutoff_factor = params.cutoff_factor };
-}
-
-// Equilibrium distance of every cell type, in the order of the types
-inline std::vector<real_t> equilibrium_distances_of(const std::vector<cell_type>& types)
-{
-	std::vector<real_t> distances;
-	distances.reserve(types.size());
-	for (const cell_type& type : types)
-	{
-		distances.push_back(type.equilibrium_distance);
-	}
-	return distances;
+			 .equilibrium_distances = types.equilibrium_distances.data(),
+			 .cutoff_factor = params.cutoff_factor,
+			 .split_partners = data.split_partners.data(),
+			 .split_ramp_times = data.split_ramp_times.data(),
+			 .ramp_durations = types.ramp_durations.data(),
+			 .dims = data.base_data.dims };
 }
 
 } // namespace physicore::mechanics::micromechanics::kernels::openmp_solver

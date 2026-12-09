@@ -47,12 +47,11 @@ void force_solver::compute(environment& e)
 	const agent_data& data = generic_agent_solver<agent>::retrieve_agent_data(*e.agents);
 	const cell_data& cells = generic_agent_solver<cell>::retrieve_agent_data(*e.cells);
 	const interaction_table table(e.cell_types, e.params);
-	const std::vector<real_t> equilibrium_distances = equilibrium_distances_of(e.cell_types);
+	const type_values types(e.cell_types, e.params);
 	sizes_.update(data, e.params);
 	const pair_forces pairs { .positions = data.base_data.positions.data(),
 							  .dims = data.base_data.dims,
-							  .pairs =
-								  make_element_pairs(data, cells, table, sizes_, equilibrium_distances, e.params) };
+							  .pairs = make_element_pairs(data, cells, table, sizes_, types, e.params) };
 
 	const index_t agents_count = data.agents_count;
 	const index_t dims = pairs.dims;
@@ -137,12 +136,11 @@ void force_solver::compute_brute_force(environment& e)
 	const agent_data& data = generic_agent_solver<agent>::retrieve_agent_data(*e.agents);
 	const cell_data& cells = generic_agent_solver<cell>::retrieve_agent_data(*e.cells);
 	const interaction_table table(e.cell_types, e.params);
-	const std::vector<real_t> equilibrium_distances = equilibrium_distances_of(e.cell_types);
+	const type_values types(e.cell_types, e.params);
 	sizes_.update(data, e.params);
 	const pair_forces pairs { .positions = data.base_data.positions.data(),
 							  .dims = data.base_data.dims,
-							  .pairs =
-								  make_element_pairs(data, cells, table, sizes_, equilibrium_distances, e.params) };
+							  .pairs = make_element_pairs(data, cells, table, sizes_, types, e.params) };
 
 	const index_t agents_count = data.agents_count;
 	const index_t dims = pairs.dims;

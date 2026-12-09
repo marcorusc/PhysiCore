@@ -43,6 +43,12 @@ struct simulation_parameters
 	// of a cell grow together and split at nearly the same time. The default lets an element swell
 	// gradually and push its neighbours aside before it splits.
 	index_t growth_granularity = 16;
+
+	// How long the two daughters of a split element take to push apart, in relaxation times
+	// drag_coefficient / (8 steepness^2 intra_well_depth / equilibrium_distance^2) of their cell type (see
+	// environment::grow_cell). Zero places them at their final distance at once, which at large steepness
+	// can kick their neighbours out of the cell.
+	real_t split_duration = 5.0;
 };
 
 } // namespace physicore::mechanics::micromechanics

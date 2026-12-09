@@ -25,4 +25,8 @@ std::span<real_t> agent::velocity()
 
 index_t& agent::size_increments() { return data.size_increments[this->index]; }
 
+index_t agent::split_partner() const { return data.split_partners[this->index]; }
+
+real_t agent::split_ramp_time() const { return data.split_ramp_times[this->index]; }
+
 } // namespace physicore::mechanics::micromechanics
