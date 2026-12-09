@@ -239,14 +239,14 @@ along which an element splits.
 - Without walls the size of the domain plays no role.
 - The domain has whole-number bounds, and cells must start inside it.
 
-### Growth: `growth_granularity` and `split_duration`
+### Growth: `<micromechanics><growth_granularity>` and `<micromechanics><split_duration>`
 
 | | |
 |---|---|
 | Symbols | $m$, $\tau$ |
 | Defaults | $m = 16$, $\tau = 5$ relaxation times |
+| Allowed | $m$ a whole number of at least 1, $\tau \ge 0$ |
 | Code | `simulation_parameters::growth_granularity`, `simulation_parameters::split_duration` |
-| Settings file | not read: set them in code |
 
 - A cell grows by volume: `environment::grow_cell(cell, volume)` takes a volume in units of the element
   volume $v_0$ of the cell's type and hands it out in increments of $v_0/m$, each to an element chosen at

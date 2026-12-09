@@ -81,6 +81,21 @@ void parse_micromechanics(const pugi::xml_node& node, simulation_parameters& par
 		throw std::runtime_error("<micromechanics>: steepness and cutoff_factor must be positive and "
 								 "thermal_energy must not be negative");
 	}
+
+	if (const pugi::xml_node granularity = node.child("growth_granularity"); granularity)
+	{
+		const real_t value = static_cast<real_t>(granularity.text().as_double());
+		if (!(value >= 1.0) || value != std::floor(value) || value > 1e9)
+		{
+			throw std::runtime_error("<micromechanics>: growth_granularity must be a whole number of at least 1");
+		}
+		params.growth_granularity = static_cast<index_t>(value);
+	}
+	params.split_duration = optional_real(node, "split_duration", params.split_duration);
+	if (!(params.split_duration >= 0.0) || !std::isfinite(params.split_duration))
+	{
+		throw std::runtime_error("<micromechanics>: split_duration must not be negative");
+	}
 }
 
 // The elements of a cell type, from the properties of the whole cell or given directly
