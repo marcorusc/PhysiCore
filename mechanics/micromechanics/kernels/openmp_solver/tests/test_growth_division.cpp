@@ -7,11 +7,12 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <micromechanics/element_size.h>
 
 #include "openmp_solver.h"
 #include "test_helpers.h"
 
-// Growth and division together with the solver: a cell that gains elements must stay one compact cell
+// Growth and division together with the solver: a cell that gains volume must stay one compact cell
 // of the right size, and the two parts of a divided cell must stay two cells.
 
 namespace physicore::mechanics::micromechanics::kernels::openmp_solver::tests {
@@ -90,7 +91,7 @@ real_t timestep_for(real_t steepness) { return 0.05 / (8.0 * steepness * steepne
 
 index_t steps_for(real_t time, real_t steepness) { return static_cast<index_t>(time / timestep_for(steepness)); }
 
-// Adds sub-agents to a cell one at a time, letting the cell relax briefly after each
+// Adds element volumes to a cell one at a time, letting the cell relax briefly after each
 void grow(environment& env, openmp_solver& solver, index_t cell_index, index_t additions, real_t steepness)
 {
 	for (index_t n = 0; n < additions; ++n)
@@ -137,7 +138,7 @@ class GrowthWithSolverTest : public ::testing::TestWithParam<real_t>
 
 INSTANTIATE_TEST_SUITE_P(Steepness, GrowthWithSolverTest, ::testing::Values(2.0, 4.0));
 
-TEST_P(GrowthWithSolverTest, DoublingTheSubAgentsGrowsTheCellWithoutThrowingAnyOut)
+TEST_P(GrowthWithSolverTest, DoublingTheVolumeGrowsTheCellWithoutThrowingAnyOut)
 {
 	const real_t steepness = GetParam();
 
@@ -155,19 +156,21 @@ TEST_P(GrowthWithSolverTest, DoublingTheSubAgentsGrowsTheCellWithoutThrowingAnyO
 	const cell_shape after = shape_of(env, 0);
 
 
-	EXPECT_EQ(after.count, index_t { 64 });
-	EXPECT_EQ(env.cells->get_agent_at(0)->agent_count(), index_t { 64 });
+	const real_t v0 = element_volume(3, env.cell_types[0].equilibrium_distance);
+	EXPECT_NEAR(env.cells->get_agent_at(0)->volume(), 64.0 * v0, 1e-9);
+	EXPECT_GT(after.count, index_t { 32 });
+	EXPECT_EQ(env.cells->get_agent_at(0)->agent_count(), after.count);
 
 	// every sub-agent still has a neighbour about one equilibrium distance away
 	EXPECT_LT(loneliest(env), 1.2);
 
-	// Twice the sub-agents is twice the volume, so a compact cell grows in radius by 2^(1/3) = 1.26.
-	// New sub-agents attach where there is room, which is at the surface, and without noise only a
-	// soft potential lets them settle inwards. Measured: 1.35 for steepness 2 with this short
-	// relaxation (1.27 with a longer one) and 1.60 for steepness 4, whose cell stays lumpy.
+	// Twice the volume, so a compact cell grows in radius by 2^(1/3) = 1.26. Elements swell and split
+	// in place, so the cell grows from the inside out and stays compact at both steepness values
+	// (measured: 1.257 at the steepness 2, 1.305 at 4). The rule this replaced added elements at the surface and
+	// gave 1.35 and 1.60, a lumpy cell at the steepness 4.
 	const real_t ratio = after.radius / before.radius;
 	EXPECT_GT(ratio, 1.15);
-	EXPECT_LT(ratio, steepness < 3.0 ? 1.5 : 2.0);
+	EXPECT_LT(ratio, 1.4);
 }
 
 class DivisionWithSolverTest : public ::testing::TestWithParam<real_t>
@@ -221,7 +224,7 @@ TEST_P(DivisionWithSolverTest, DaughtersStayTwoCompactCellsThatDoNotMix)
 
 TEST(GenerationsTest, RepeatedGrowthAndDivisionIsReproducible)
 {
-	// One cell of 16 sub-agents grows to 32 and divides, twice over: four cells of 16.
+	// One cell of 16 element volumes grows to 32 and divides, twice over: four cells of about 16.
 	const auto run = [](std::uint64_t seed) {
 		const real_t steepness = 2.0;
 		environment env = make_environment(3, timestep_for(steepness));
@@ -244,25 +247,34 @@ TEST(GenerationsTest, RepeatedGrowthAndDivisionIsReproducible)
 			solver.solve(env, steps_for(1.0, steepness));
 		}
 
-		std::vector<index_t> counts;
-		counts.reserve(env.cells->size());
+		// volumes in units of v0
+		std::vector<real_t> volumes;
+		volumes.reserve(env.cells->size());
+		const real_t v0 = element_volume(3, env.cell_types[0].equilibrium_distance);
 		for (index_t c = 0; c < env.cells->size(); ++c)
 		{
-			counts.push_back(env.cells->get_agent_at(c)->agent_count());
+			volumes.push_back(env.cells->get_agent_at(c)->volume() / v0);
 		}
-		return std::pair { counts, positions_of(env) };
+		return std::pair { volumes, positions_of(env) };
 	};
 
-	const auto [counts, positions] = run(11);
+	const auto [volumes, positions] = run(11);
 
-	EXPECT_EQ(counts, std::vector<index_t>({ 16, 16, 16, 16 }));
-	EXPECT_EQ(positions.size(), 64U * 3U);
+	// A division splits at whole elements, so a daughter can miss half the volume by up to one element.
+	ASSERT_EQ(volumes.size(), 4U);
+	real_t total = 0.0;
+	for (const real_t volume : volumes)
+	{
+		EXPECT_NEAR(volume, 16.0, 1.0);
+		total += volume;
+	}
+	EXPECT_NEAR(total, 64.0, 1e-9);
 
-	const auto [same_counts, same_positions] = run(11);
+	const auto [same_volumes, same_positions] = run(11);
+	EXPECT_EQ(same_volumes, volumes);
 	EXPECT_EQ(same_positions, positions);
 
-	const auto [other_counts, other_positions] = run(12);
-	EXPECT_EQ(other_counts, counts);
+	const auto [other_volumes, other_positions] = run(12);
 	EXPECT_NE(other_positions, positions);
 }
 

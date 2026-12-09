@@ -404,28 +404,33 @@ TEST(DomainWallTest, CellCrawlingIntoAWallIsCompressedByItsTraction)
 
 TEST(DomainWallTest, GrowingCellInACornerStaysInsideTheDomain)
 {
-	environment env = make_box(2, 0.002, 3);
-	env.params.domain_walls = true;
-	const std::array<real_t, 2> centre = { 2.0, 2.0 };
-	env.create_cell(centre, 7);
+	// A cell of 7 grows by 40 element volumes next to the corner of a box of half size 3, relaxing for
+	// 0.1 time units after each one. Grown to 47 v0 it needs a disc of radius 3.6 around (2, 2).
+	const auto grow = [](bool walls) {
+		environment env = make_box(2, 0.002, 3);
+		env.params.domain_walls = walls;
+		const std::array<real_t, 2> centre = { 2.0, 2.0 };
+		env.create_cell(centre, 7);
+		openmp_solver solver;
+		solver.initialize(env);
 
-	for (int k = 0; k < 40; ++k)
-	{
-		const auto position = env.grow_cell(0)->position();
-		ASSERT_LE(std::abs(position[0]), 3.0) << "growth " << k;
-		ASSERT_LE(std::abs(position[1]), 3.0) << "growth " << k;
-	}
+		real_t furthest = 0.0;
+		for (int k = 0; k < 40; ++k)
+		{
+			env.grow_cell(0);
+			solver.solve(env, 50);
+			for (index_t i = 0; i < env.agents->size(); ++i)
+			{
+				const auto position = env.agents->get_agent_at(i)->position();
+				furthest = std::max({ furthest, std::abs(position[0]), std::abs(position[1]) });
+			}
+		}
+		return furthest;
+	};
 
+	EXPECT_LE(grow(true), 3.0);
 	// without walls the same cell does grow beyond that box
-	environment open = make_box(2, 0.002, 3);
-	open.create_cell(centre, 7);
-	real_t furthest = 0.0;
-	for (int k = 0; k < 40; ++k)
-	{
-		const auto position = open.grow_cell(0)->position();
-		furthest = std::max({ furthest, std::abs(position[0]), std::abs(position[1]) });
-	}
-	EXPECT_GT(furthest, 3.0);
+	EXPECT_GT(grow(false), 3.0);
 }
 
 // -------------------------------------------------------------------------------- reproducibility

@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include "micromechanics/element_size.h"
 #include "micromechanics/environment.h"
 
 namespace physicore::mechanics::micromechanics::tests {
@@ -39,31 +40,19 @@ std::vector<index_t> cell_indices_of(environment& env)
 	return indices;
 }
 
-real_t distance(environment& env, index_t i, index_t j)
+// Volume of all sub-agents of the cell, in units of v0
+real_t total_size(environment& env, index_t cell_index)
 {
-	const auto a = env.agents->get_agent_at(i)->position();
-	const auto b = env.agents->get_agent_at(j)->position();
-
-	real_t squared = 0.0;
-	for (std::size_t d = 0; d < a.size(); ++d)
+	real_t total = 0.0;
+	for (index_t i = 0; i < env.agents->size(); ++i)
 	{
-		squared += std::pow(a[d] - b[d], 2);
-	}
-	return std::sqrt(squared);
-}
-
-// Distance from sub-agent i to the nearest other sub-agent
-real_t nearest_neighbour(environment& env, index_t i)
-{
-	real_t nearest = std::numeric_limits<real_t>::max();
-	for (index_t j = 0; j < env.agents->size(); ++j)
-	{
-		if (i != j)
+		auto* element = env.agents->get_agent_at(i);
+		if (element->cell_index() == cell_index)
 		{
-			nearest = std::min(nearest, distance(env, i, j));
+			total += element_size(element->size_increments(), env.params.growth_granularity);
 		}
 	}
-	return nearest;
+	return total;
 }
 
 real_t projection(environment& env, index_t i, const std::vector<real_t>& normal)
@@ -81,52 +70,31 @@ real_t projection(environment& env, index_t i, const std::vector<real_t>& normal
 
 // ---------------------------------------------------------------------------------------------- growth
 
+// grow_cell(cell) adds one element volume v0; how it is handed out is tested in test_growth_by_volume.cpp
+
 class GrowthTest : public ::testing::TestWithParam<index_t>
 {};
 
 INSTANTIATE_TEST_SUITE_P(Dimensions, GrowthTest, ::testing::Values(2, 3));
 
-TEST_P(GrowthTest, NewSubAgentJoinsTheCellOneEquilibriumDistanceFromAMember)
+TEST_P(GrowthTest, GrowingByDefaultAddsOneElementVolume)
 {
 	const index_t dims = GetParam();
 	environment env = make_environment(dims);
 	env.cell_types[0].equilibrium_distance = 2.0;
 	const std::vector<real_t> centre(dims, 5.0);
 	auto* cell = env.create_cell(centre, 13);
+	const real_t v0 = element_volume(dims, 2.0);
 
-	auto* added = env.grow_cell(0);
-
-	EXPECT_EQ(env.agents->size(), 14U);
-	EXPECT_EQ(cell->agent_count(), index_t { 14 });
-	EXPECT_EQ(added->cell_index(), index_t { 0 });
-	EXPECT_EQ(env.agents->get_agent_at(13), added);
-	for (const real_t v : added->velocity())
-	{
-		EXPECT_DOUBLE_EQ(v, 0.0);
-	}
-
-	// it touches at least one member of the cell and overlaps with none
-	EXPECT_NEAR(nearest_neighbour(env, 13), 2.0, 1e-9);
-}
-
-TEST_P(GrowthTest, GrowingACellNeverCreatesStrongOverlaps)
-{
-	const index_t dims = GetParam();
-	environment env = make_environment(dims);
-	const std::vector<real_t> centre(dims, 0.0);
-	env.create_cell(centre, 20);
-
-	// without any relaxation in between, which is the hardest case
-	real_t closest = std::numeric_limits<real_t>::max();
-	for (index_t n = 0; n < 60; ++n)
+	for (index_t n = 1; n <= 20; ++n)
 	{
 		env.grow_cell(0);
-		closest = std::min(closest, nearest_neighbour(env, env.agents->size() - 1));
+		EXPECT_EQ(total_size(env, 0), 13.0 + static_cast<real_t>(n));
+		EXPECT_NEAR(cell->volume(), (13.0 + static_cast<real_t>(n)) * v0, 1e-9);
 	}
-
-	EXPECT_EQ(env.agents->size(), 80U);
-	// no new sub-agent was placed closer than 0.7 equilibrium distances to an existing one
-	EXPECT_GT(closest, 0.7);
+	// 20 v0 among 13 sub-agents: some have split
+	EXPECT_GT(cell->agent_count(), index_t { 13 });
+	EXPECT_EQ(cell->agent_count(), env.agents->size());
 }
 
 TEST(GrowthTest, FirstSubAgentOfAnEmptyCellGoesToTheCell)
@@ -136,30 +104,43 @@ TEST(GrowthTest, FirstSubAgentOfAnEmptyCellGoesToTheCell)
 	cell->position()[0] = 4.0;
 	cell->position()[2] = -1.0;
 
-	auto* added = env.grow_cell(0);
+	EXPECT_EQ(env.grow_cell(0), index_t { 1 });
 
 	EXPECT_EQ(cell->agent_count(), index_t { 1 });
+	auto* added = env.agents->get_agent_at(0);
 	EXPECT_DOUBLE_EQ(added->position()[0], 4.0);
 	EXPECT_DOUBLE_EQ(added->position()[1], 0.0);
 	EXPECT_DOUBLE_EQ(added->position()[2], -1.0);
 }
 
-TEST(GrowthTest, GrowthAvoidsNeighbouringCells)
+TEST(GrowthTest, GrowingACellLeavesItsNeighbourAlone)
 {
-	// Two cells in contact: the room around a candidate counts sub-agents of every cell.
 	environment env = make_environment(3);
 	const std::array<real_t, 3> left = { 0.0, 0.0, 0.0 };
 	const std::array<real_t, 3> right = { 3.0, 0.0, 0.0 };
 	env.create_cell(left, 13);
 	env.create_cell(right, 13);
+	const std::vector<real_t> neighbour_before = positions_of(env);
 
 	for (index_t n = 0; n < 20; ++n)
 	{
 		env.grow_cell(0);
-		EXPECT_GT(nearest_neighbour(env, env.agents->size() - 1), 0.7);
 	}
-	EXPECT_EQ(env.cells->get_agent_at(0)->agent_count(), index_t { 33 });
+
+	EXPECT_EQ(total_size(env, 0), 33.0);
+	EXPECT_EQ(total_size(env, 1), 13.0);
 	EXPECT_EQ(env.cells->get_agent_at(1)->agent_count(), index_t { 13 });
+	for (index_t i = 0; i < env.agents->size(); ++i)
+	{
+		auto* element = env.agents->get_agent_at(i);
+		if (element->cell_index() == 1)
+		{
+			for (std::size_t d = 0; d < 3; ++d)
+			{
+				EXPECT_EQ(element->position()[d], neighbour_before[i * 3 + d]);
+			}
+		}
+	}
 }
 
 TEST(GrowthTest, SameSeedGrowsTheSameCellAndAnotherSeedADifferentOne)
@@ -466,19 +447,22 @@ TEST(LongestAxisTest, DegenerateCellsStillGiveAUnitVector)
 
 // ---------------------------------------------------------------------------------------- cell types
 
-TEST(GrowthTest, NewSubAgentIsPlacedAtTheSpacingOfTheCellsType)
+TEST(GrowthTest, DaughtersOfASplitEndAtTheSpacingOfTheCellsType)
 {
 	environment env = make_environment(3);
+	env.params.split_duration = 0.0; // the daughters are placed at their final distance at once
 	cell_type large;
 	large.equilibrium_distance = 3.0;
 	const index_t large_index = env.add_cell_type(large);
 	const std::array<real_t, 3> centre = { 0.0, 0.0, 0.0 };
 	env.create_cell_of_type(large_index, centre, 1);
 
-	const auto position = env.grow_cell(0)->position();
+	env.grow_cell(0);
+	ASSERT_EQ(env.agents->size(), 2U);
 
-	// one equilibrium distance of the large type from the only other sub-agent
-	EXPECT_NEAR(std::hypot(position[0], position[1], position[2]), 3.0, 1e-12);
+	const auto a = env.agents->get_agent_at(0)->position();
+	const auto b = env.agents->get_agent_at(1)->position();
+	EXPECT_NEAR(std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]), 3.0, 1e-12);
 }
 
 TEST(DivisionTest, DaughterKeepsTheTypeOfTheParent)
