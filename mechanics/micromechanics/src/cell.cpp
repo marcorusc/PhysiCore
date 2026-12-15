@@ -51,6 +51,8 @@ index_t cell::agent_count() const { return data.agent_counts[this->index]; }
 
 real_t cell::pressure() const { return data.pressures[this->index]; }
 
+real_t cell::volume() const { return data.volumes[this->index]; }
+
 std::span<index_t> cell::neighbors() { return { data.neighbor_cells[this->index] }; }
 
 } // namespace physicore::mechanics::micromechanics

@@ -5,8 +5,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -14,6 +16,7 @@
 
 #include "micromechanics/cell_placement.h"
 #include "micromechanics/counter_random.h"
+#include "micromechanics/element_size.h"
 
 namespace physicore::mechanics::micromechanics {
 
@@ -131,17 +134,24 @@ std::vector<index_t> members_of(const agent_data& agents, index_t cell_index)
 	return members;
 }
 
-// Mean position of the given sub-agents
-std::array<real_t, 3> centre_of(const agent_data& agents, const std::vector<index_t>& members)
+// Centre of mass of the given sub-agents: their mean position, each weighted by its size
+std::array<real_t, 3> centre_of(const agent_data& agents, const std::vector<index_t>& members, index_t granularity)
 {
 	const index_t dims = agents.base_data.dims;
+
+	real_t total_size = 0.0;
+	for (const index_t i : members)
+	{
+		total_size += element_size(agents.size_increments[i], granularity);
+	}
 
 	std::array<real_t, 3> centre {};
 	for (const index_t i : members)
 	{
+		const real_t size = element_size(agents.size_increments[i], granularity);
 		for (index_t d = 0; d < dims; ++d)
 		{
-			centre.at(d) += agents.base_data.positions[i * dims + d] / static_cast<real_t>(members.size());
+			centre.at(d) += size * agents.base_data.positions[i * dims + d] / total_size;
 		}
 	}
 	return centre;
@@ -150,100 +160,245 @@ std::array<real_t, 3> centre_of(const agent_data& agents, const std::vector<inde
 // Growth uses its own stream of random numbers, unrelated to the one of the thermal noise
 constexpr std::uint64_t growth_stream = 0x67726F7774680000ULL;
 
-// Candidate positions tried at most for a new sub-agent
+// Directions tried at most for the axis of a split
 constexpr index_t growth_candidates = 64;
 
-// A candidate with at least this much room, in equilibrium distances, is taken without looking further
+// A direction on which both daughters have at least this much room, in equilibrium distances, is taken
+// without looking further
 constexpr real_t enough_room = 0.95;
 } // namespace
 
-agent_interface* environment::grow_cell(index_t cell_index)
+index_t environment::grow_cell(index_t cell_index, real_t volume)
 {
 	if (cell_index >= cells->size())
 	{
 		throw std::out_of_range("Invalid cell index");
 	}
-
-	const index_t dims = mesh.dims;
-	// the spacing of the elements of this cell's type
-	const real_t equilibrium_distance =
-		cell_types.at(cells->get_agent_at(cell_index)->type_index()).equilibrium_distance;
-	const std::uint64_t seed = mix(params.random_seed ^ growth_stream);
-	const index_t growth_step = growth_events++;
-
-	std::array<real_t, 3> best_position {};
+	if (!std::isfinite(volume) || volume < 0.0)
 	{
-		const agent_data& agent_values = generic_agent_solver<agent>::retrieve_agent_data(*agents);
-		const std::vector<index_t> members = members_of(agent_values, cell_index);
-		const std::vector<real_t>& positions = agent_values.base_data.positions;
+		throw std::invalid_argument("The volume a cell grows by must be a finite number that is not negative");
+	}
+	const index_t granularity = params.growth_granularity;
+	if (granularity == 0)
+	{
+		throw std::invalid_argument("The growth granularity must be at least 1");
+	}
 
-		if (members.empty())
+	std::vector<real_t>& pending = generic_agent_solver<cell>::retrieve_agent_data(*cells).pending_growth;
+	pending[cell_index] += volume * static_cast<real_t>(granularity);
+
+	std::vector<index_t> members = members_of(generic_agent_solver<agent>::retrieve_agent_data(*agents), cell_index);
+	index_t created = 0;
+
+	if (members.empty())
+	{
+		// the first sub-agent of a cell takes a whole v0 and goes where the cell is
+		if (pending[cell_index] < static_cast<real_t>(granularity))
 		{
-			// the first sub-agent of a cell goes where the cell is
-			std::ranges::copy(cells->get_agent_at(cell_index)->position(), best_position.begin());
+			return created;
 		}
+		pending[cell_index] -= static_cast<real_t>(granularity);
 
-		real_t best_room = -1.0;
-		const real_t squared_enough_room = std::pow(enough_room * equilibrium_distance, 2);
-		for (index_t trial = 0; trial < growth_candidates && !members.empty() && best_room < squared_enough_room;
-			 ++trial)
+		auto* first = create_agent(cell_index);
+		std::ranges::copy(cells->get_agent_at(cell_index)->position(), first->position().begin());
+		members.push_back(agents->size() - 1);
+		++created;
+	}
+
+	// A sub-agent still in the ramp of its last split would split again with one more increment. It waits
+	// instead: the ramp of the earlier split would end at once, and its partner, still well inside the
+	// equilibrium distance, would be pushed out in a single step.
+	const auto may_take_increment = [this, granularity](index_t element) {
+		const agent_data& agent_values = generic_agent_solver<agent>::retrieve_agent_data(*agents);
+		return agent_values.split_partners[element] == no_agent
+			   || agent_values.size_increments[element] + 1 < granularity;
+	};
+
+	const std::uint64_t seed = mix(params.random_seed ^ growth_stream);
+	while (pending[cell_index] >= 1.0)
+	{
+		// Each increment goes to a sub-agent drawn from all members. If that one waits, it is drawn again
+		// from the others that may take it, which leaves every one of them equally likely.
+		const std::uint64_t increment = growth_increments;
+		index_t chosen = members[random_bits(seed, increment, 0, 0, 0) % members.size()];
+		if (!may_take_increment(chosen))
 		{
-			// one equilibrium distance from a random sub-agent of the cell, in a random direction
-			const index_t anchor = members[random_bits(seed, growth_step, trial, dims, 0) % members.size()];
+			std::vector<index_t> takers;
+			std::ranges::copy_if(members, std::back_inserter(takers), may_take_increment);
+			if (takers.empty())
+			{
+				// every sub-agent waits; the volume stays pending until a ramp ends
+				break;
+			}
+			chosen = takers[random_bits(seed, increment, 1, 0, 0) % takers.size()];
+		}
+		pending[cell_index] -= 1.0;
+		++growth_increments;
 
-			std::array<real_t, 3> direction {};
-			real_t squared_length = 0.0;
-			for (index_t d = 0; d < dims; ++d)
-			{
-				direction.at(d) = standard_normal(seed, growth_step, trial, d);
-				squared_length += direction.at(d) * direction.at(d);
-			}
-			if (squared_length == 0.0)
-			{
-				direction[0] = 1.0;
-				squared_length = 1.0;
-			}
-
-			std::array<real_t, 3> position {};
-			for (index_t d = 0; d < dims; ++d)
-			{
-				position.at(d) =
-					positions[anchor * dims + d] + equilibrium_distance * direction.at(d) / std::sqrt(squared_length);
-			}
-
-			// in a domain with walls a candidate beyond a wall is moved onto it; how much room it has
-			// there is judged like for any other candidate
-			for (index_t d = 0; d < dims && params.domain_walls; ++d)
-			{
-				position.at(d) = std::clamp(position.at(d), static_cast<real_t>(mesh.bounding_box_mins.at(d)),
-											static_cast<real_t>(mesh.bounding_box_maxs.at(d)));
-			}
-
-			// room: squared distance to the nearest sub-agent of any cell
-			real_t room = std::numeric_limits<real_t>::max();
-			for (index_t i = 0; i < agent_values.agents_count; ++i)
-			{
-				real_t squared_distance = 0.0;
-				for (index_t d = 0; d < dims; ++d)
-				{
-					squared_distance +=
-						(positions[i * dims + d] - position.at(d)) * (positions[i * dims + d] - position.at(d));
-				}
-				room = std::min(room, squared_distance);
-			}
-
-			if (room > best_room)
-			{
-				best_room = room;
-				best_position = position;
-			}
+		add_volume(cell_index, 1.0 / static_cast<real_t>(granularity));
+		index_t& increments = generic_agent_solver<agent>::retrieve_agent_data(*agents).size_increments[chosen];
+		++increments;
+		if (increments >= granularity)
+		{
+			members.push_back(split_element(chosen, seed, increment));
+			++created;
 		}
 	}
 
-	auto* new_agent = create_agent(cell_index);
-	std::ranges::copy_n(best_position.begin(), static_cast<std::ptrdiff_t>(dims), new_agent->position().begin());
+	return created;
+}
 
-	return new_agent;
+namespace {
+// In a domain with walls, moves a position beyond a wall onto it
+void put_inside(std::array<real_t, 3>& position, const cartesian_mesh& mesh, bool domain_walls)
+{
+	for (index_t d = 0; d < mesh.dims && domain_walls; ++d)
+	{
+		position.at(d) = std::clamp(position.at(d), static_cast<real_t>(mesh.bounding_box_mins.at(d)),
+									static_cast<real_t>(mesh.bounding_box_maxs.at(d)));
+	}
+}
+
+// Random unit vector, identified by seed, increment and trial
+std::array<real_t, 3> random_direction(std::uint64_t seed, std::uint64_t increment, index_t trial, index_t dims)
+{
+	std::array<real_t, 3> direction {};
+	real_t squared_length = 0.0;
+	for (index_t d = 0; d < dims; ++d)
+	{
+		direction.at(d) = standard_normal(seed, increment, trial, d);
+		squared_length += direction.at(d) * direction.at(d);
+	}
+	if (squared_length == 0.0)
+	{
+		return { 1.0, 0.0, 0.0 };
+	}
+	for (real_t& component : direction)
+	{
+		component /= std::sqrt(squared_length);
+	}
+	return direction;
+}
+
+// Squared room of a position: the smallest squared distance to a sub-agent other than skipped, each over the
+// squared equilibrium distance of that sub-agent with a daughter
+real_t squared_room(std::span<const real_t, 3> position, const agent_data& agent_values,
+					const std::vector<real_t>& squared_contacts, index_t skipped, index_t dims)
+{
+	const std::vector<real_t>& positions = agent_values.base_data.positions;
+	real_t room = std::numeric_limits<real_t>::max();
+	for (index_t j = 0; j < agent_values.agents_count; ++j)
+	{
+		if (j == skipped)
+			continue;
+		real_t squared_distance = 0.0;
+		for (index_t d = 0; d < dims; ++d)
+		{
+			squared_distance += std::pow(positions[j * dims + d] - position[d], 2);
+		}
+		room = std::min(room, squared_distance / squared_contacts[j]);
+	}
+	return room;
+}
+} // namespace
+
+std::array<real_t, 3> environment::split_axis(index_t element, std::uint64_t seed, std::uint64_t increment)
+{
+	const index_t dims = mesh.dims;
+	const agent_data& agent_values = generic_agent_solver<agent>::retrieve_agent_data(*agents);
+	const cell_data& cell_values = generic_agent_solver<cell>::retrieve_agent_data(*cells);
+	const real_t equilibrium_distance =
+		cell_types.at(cell_values.type_indices[agent_values.cell_indices[element]]).equilibrium_distance;
+
+	// Equilibrium distance between a daughter, of size 1, and every other sub-agent. Room is measured in these,
+	// so a large neighbour needs more room than a small one.
+	std::vector<real_t> squared_contacts(agent_values.agents_count, 0.0);
+	for (index_t j = 0; j < agent_values.agents_count; ++j)
+	{
+		const index_t cell_j = agent_values.cell_indices[j];
+		const real_t distance_j =
+			cell_types.at(cell_j < cell_values.cells_count ? cell_values.type_indices[cell_j] : 0).equilibrium_distance
+			* linear_scale(element_size(agent_values.size_increments[j], params.growth_granularity), dims);
+		squared_contacts[j] = std::pow(0.5 * (equilibrium_distance + distance_j), 2);
+	}
+
+	std::array<real_t, 3> centre {};
+	std::copy_n(&agent_values.base_data.positions[element * dims], dims, centre.begin());
+
+	std::array<real_t, 3> axis = { 1.0, 0.0, 0.0 };
+	real_t best_room = -1.0;
+	for (index_t trial = 0; trial < growth_candidates && best_room < enough_room * enough_room; ++trial)
+	{
+		const std::array<real_t, 3> direction = random_direction(seed, increment, trial + 1, dims);
+
+		// the room of the more crowded daughter at the final distance
+		real_t room = std::numeric_limits<real_t>::max();
+		for (const real_t side : { -0.5, 0.5 })
+		{
+			std::array<real_t, 3> daughter {};
+			for (index_t d = 0; d < dims; ++d)
+			{
+				daughter.at(d) = centre.at(d) + side * equilibrium_distance * direction.at(d);
+			}
+			put_inside(daughter, mesh, params.domain_walls);
+			room = std::min(room, squared_room(daughter, agent_values, squared_contacts, element, dims));
+		}
+
+		if (room > best_room)
+		{
+			best_room = room;
+			axis = direction;
+		}
+	}
+	return axis;
+}
+
+index_t environment::split_element(index_t element, std::uint64_t seed, std::uint64_t increment)
+{
+	const index_t dims = mesh.dims;
+	const index_t cell_index = generic_agent_solver<agent>::retrieve_agent_data(*agents).cell_indices[element];
+	const cell_type& type = cell_types.at(cells->get_agent_at(cell_index)->type_index());
+	const real_t equilibrium_distance = type.equilibrium_distance;
+
+	std::array<real_t, 3> centre {};
+	std::ranges::copy(agents->get_agent_at(element)->position(), centre.begin());
+	const std::array<real_t, 3> axis = split_axis(element, seed, increment);
+
+	// grow_cell() never splits a sub-agent during its ramp; one whose increments were set by hand ends it here
+	generic_agent_solver<agent>::retrieve_agent_data(*agents).end_split_ramp(element);
+
+	const real_t ramp_duration = split_ramp_duration(type, params);
+	const real_t start = ramp_duration > 0.0 ? split_start_fraction(dims) : 1.0;
+
+	auto* daughter = create_agent(cell_index);
+	const index_t daughter_index = agents->size() - 1;
+	auto* parent = agents->get_agent_at(element);
+
+	for (const auto& [target, side] : { std::pair { parent, -0.5 }, std::pair { daughter, 0.5 } })
+	{
+		std::array<real_t, 3> position {};
+		for (index_t d = 0; d < dims; ++d)
+		{
+			position.at(d) = centre.at(d) + side * start * equilibrium_distance * axis.at(d);
+		}
+		put_inside(position, mesh, params.domain_walls);
+		std::ranges::copy_n(position.begin(), static_cast<std::ptrdiff_t>(dims), target->position().begin());
+	}
+	std::ranges::copy(parent->velocity(), daughter->velocity().begin());
+
+	agent_data& agent_values = generic_agent_solver<agent>::retrieve_agent_data(*agents);
+	agent_values.size_increments[element] = 0;
+	// create_agent() added the daughter's v0; the parent gives it up, so the volume of the cell is unchanged
+	add_volume(cell_index, -1.0);
+	if (start < 1.0)
+	{
+		agent_values.split_partners[element] = daughter_index;
+		agent_values.split_partners[daughter_index] = element;
+		agent_values.split_ramp_times[element] = ramp_duration;
+		agent_values.split_ramp_times[daughter_index] = ramp_duration;
+	}
+
+	return daughter_index;
 }
 
 cell_interface* environment::divide_cell(index_t cell_index, std::span<const real_t> normal, real_t daughter_fraction)
@@ -290,10 +445,33 @@ cell_interface* environment::divide_cell(index_t cell_index, std::span<const rea
 		std::ranges::stable_sort(members, [&](index_t a, index_t b) { return projection(a) < projection(b); });
 	}
 
-	// the daughter takes the sub-agents furthest along the normal; both cells keep at least one
-	const auto count = static_cast<real_t>(members.size());
-	const auto daughter_count =
-		std::clamp<index_t>(static_cast<index_t>(std::llround(daughter_fraction * count)), 1, members.size() - 1);
+	// The daughter takes the sub-agents furthest along the normal, as many as bring its volume nearest to the
+	// fraction (on a tie the larger number); both cells keep at least one. Sizes are multiples of 1 / m and
+	// sum exactly, so with all sizes 1 this rounds fraction * count like std::llround.
+	const index_t daughter_count = [&] {
+		const agent_data& agent_values = generic_agent_solver<agent>::retrieve_agent_data(*agents);
+		real_t total = 0.0;
+		for (const index_t i : members)
+		{
+			total += element_size(agent_values.size_increments[i], params.growth_granularity);
+		}
+		const real_t target = daughter_fraction * total;
+
+		index_t best = 1;
+		real_t best_miss = std::numeric_limits<real_t>::max();
+		real_t taken = 0.0;
+		for (index_t count = 1; count < members.size(); ++count)
+		{
+			taken +=
+				element_size(agent_values.size_increments[members[members.size() - count]], params.growth_granularity);
+			if (std::abs(taken - target) <= best_miss)
+			{
+				best = count;
+				best_miss = std::abs(taken - target);
+			}
+		}
+		return best;
+	}();
 	const index_t parent_count = members.size() - daughter_count;
 
 	auto* daughter = create_cell(cells->get_agent_at(cell_index)->type_index());
@@ -321,10 +499,17 @@ cell_interface* environment::divide_cell(index_t cell_index, std::span<const rea
 	}
 	cell_values.agent_counts[cell_index] = parent_count;
 	cell_values.agent_counts[daughter_index] = daughter_count;
+	cell_values.volumes[cell_index] = 0.0;
+	cell_values.volumes[daughter_index] = 0.0;
+	for (const index_t i : members)
+	{
+		add_volume(agent_values.cell_indices[i],
+				   element_size(agent_values.size_increments[i], params.growth_granularity));
+	}
 
 	// both cells sit at the centres of mass of their sub-agents
-	const std::array<real_t, 3> parent_centre = centre_of(agent_values, staying);
-	const std::array<real_t, 3> daughter_centre = centre_of(agent_values, leaving);
+	const std::array<real_t, 3> parent_centre = centre_of(agent_values, staying, params.growth_granularity);
+	const std::array<real_t, 3> daughter_centre = centre_of(agent_values, leaving, params.growth_granularity);
 	std::ranges::copy_n(parent_centre.begin(), static_cast<std::ptrdiff_t>(dims), parent->position().begin());
 	std::ranges::copy_n(daughter_centre.begin(), static_cast<std::ptrdiff_t>(dims), daughter->position().begin());
 
@@ -349,16 +534,17 @@ std::vector<real_t> environment::longest_axis(index_t cell_index)
 		return axis;
 	}
 
-	// covariance of the sub-agent positions
-	const std::array<real_t, 3> centre = centre_of(agent_values, members);
+	// covariance of the sub-agent positions, each weighted by its size like the centre of mass
+	const std::array<real_t, 3> centre = centre_of(agent_values, members, params.growth_granularity);
 	std::array<std::array<real_t, 3>, 3> covariance {};
 	for (const index_t i : members)
 	{
+		const real_t size = element_size(agent_values.size_increments[i], params.growth_granularity);
 		for (index_t a = 0; a < dims; ++a)
 		{
 			for (index_t b = 0; b < dims; ++b)
 			{
-				covariance.at(a).at(b) += (agent_values.base_data.positions[i * dims + a] - centre.at(a))
+				covariance.at(a).at(b) += size * (agent_values.base_data.positions[i * dims + a] - centre.at(a))
 										  * (agent_values.base_data.positions[i * dims + b] - centre.at(b));
 			}
 		}
@@ -423,8 +609,20 @@ agent_interface* environment::create_agent(index_t cell_index)
 	new_agent->cell_index() = cell_index;
 
 	++generic_agent_solver<cell>::retrieve_agent_data(*cells).agent_counts[cell_index];
+	add_volume(cell_index, 1.0);
 
 	return new_agent;
+}
+
+void environment::add_volume(index_t cell_index, real_t sizes)
+{
+	if (cell_index >= cells->size())
+	{
+		return;
+	}
+	cell_data& cell_values = generic_agent_solver<cell>::retrieve_agent_data(*cells);
+	cell_values.volumes[cell_index] +=
+		sizes * element_volume(mesh.dims, cell_types.at(cell_values.type_indices[cell_index]).equilibrium_distance);
 }
 
 void environment::remove_agent(index_t agent_index)
@@ -434,10 +632,12 @@ void environment::remove_agent(index_t agent_index)
 		throw std::out_of_range("Invalid agent index");
 	}
 
-	const index_t cell_index = generic_agent_solver<agent>::retrieve_agent_data(*agents).cell_indices[agent_index];
+	const agent_data& agent_values = generic_agent_solver<agent>::retrieve_agent_data(*agents);
+	const index_t cell_index = agent_values.cell_indices[agent_index];
 	if (cell_index != no_cell)
 	{
 		--generic_agent_solver<cell>::retrieve_agent_data(*cells).agent_counts[cell_index];
+		add_volume(cell_index, -element_size(agent_values.size_increments[agent_index], params.growth_granularity));
 	}
 
 	agents->remove_at(agent_index);

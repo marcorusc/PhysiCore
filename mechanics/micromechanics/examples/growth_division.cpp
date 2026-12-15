@@ -1,8 +1,9 @@
 // A single cell grows and divides for a few generations. In every generation each cell doubles its
-// number of sub-agents, one at a time, and then divides across its longest axis.
+// volume, one element volume at a time, and then divides across its longest axis.
 //
-// Prints the positions of all sub-agents after every growth phase and after every division as CSV.
-// With daughter_fraction 0.5 all cells stay the same size; any other value gives a population of
+// Prints the positions and sizes (volume in units of v0, see element_size.h) of all sub-agents after every
+// growth phase and after every division as CSV.
+// With daughter_fraction 0.5 all cells stay about the same size; any other value gives a population of
 // cells of different sizes.
 //
 // Usage: mechanics.micromechanics.growth_division [daughter_fraction [generations [birth_count
@@ -19,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include <micromechanics/element_size.h>
 #include <micromechanics/environment.h>
 #include <micromechanics/solver_registry.h>
 #include <micromechanics/vtk_serializer.h>
@@ -100,12 +102,13 @@ struct simulation
 			const auto position = element->position();
 
 			std::cout << phase << ',' << generation << ',' << time << ',' << i << ',' << element->cell_index() << ','
-					  << position[0] << ',' << position[1] << ',' << position[2] << '\n';
+					  << position[0] << ',' << position[1] << ',' << position[2] << ','
+					  << element_size(element->size_increments(), env.params.growth_granularity) << '\n';
 		}
 	}
 
-	// Every cell doubles the number of sub-agents it has now. One sub-agent per cell in turn, with a
-	// short relaxation after each round, so that all cells grow at the same time.
+	// Every cell doubles the volume it has now. One element volume per cell in turn, with a short
+	// relaxation after each round, so that all cells grow at the same time.
 	void grow_all_cells()
 	{
 		const index_t cells_count = env.cells->size();
@@ -113,7 +116,9 @@ struct simulation
 		std::vector<index_t> to_add(cells_count);
 		for (index_t c = 0; c < cells_count; ++c)
 		{
-			to_add[c] = env.cells->get_agent_at(c)->agent_count();
+			auto* cell = env.cells->get_agent_at(c);
+			const real_t v0 = element_volume(env.mesh.dims, env.cell_types.at(cell->type_index()).equilibrium_distance);
+			to_add[c] = static_cast<index_t>(std::llround(cell->volume() / v0));
 		}
 		const index_t rounds = *std::ranges::max_element(to_add);
 
@@ -178,7 +183,7 @@ void run(const options& opts)
 	std::cout << "# daughter_fraction=" << opts.daughter_fraction << " generations=" << opts.generations
 			  << " birth_count=" << opts.birth_count << " steepness=" << params.steepness << " timestep=" << timestep
 			  << '\n';
-	std::cout << "phase,generation,time,agent,cell,x,y,z\n";
+	std::cout << "phase,generation,time,agent,cell,x,y,z,size\n";
 
 	sim.env.serialize_state(sim.time);
 	sim.relax(4);

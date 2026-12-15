@@ -38,6 +38,8 @@
         <cutoff_factor>2.5</cutoff_factor>
         <thermal_energy>0</thermal_energy>
         <random_seed>0</random_seed>
+        <growth_granularity>16</growth_granularity>
+        <split_duration>5</split_duration>
     </micromechanics>
 
     <cell_definitions>

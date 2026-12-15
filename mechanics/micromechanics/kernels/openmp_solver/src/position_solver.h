@@ -14,8 +14,9 @@ namespace physicore::mechanics::micromechanics::kernels::openmp_solver {
  *     velocity = force / drag_coefficient + migration_speed * motility_direction
  *     position += velocity * timestep + sqrt(2 * thermal_energy / drag_coefficient * timestep) * xi
  *
- * with drag_coefficient that of the sub-agent's cell type, and
- * xi an independent standard normal number for every sub-agent, axis and step
+ * with drag_coefficient that of the sub-agent's cell type times the sub-agent's size (element_size.h): drag
+ * per volume is a property of the material, so a sub-agent of twice the volume is dragged twice as hard and
+ * diffuses half as fast. xi is an independent standard normal number for every sub-agent, axis and step
  * (Sandersius and Newman 2008, Eq. 1 and 2). Without noise this is forward Euler. velocity is the
  * deterministic drift only; the noise has no finite velocity.
  *
@@ -29,6 +30,9 @@ namespace physicore::mechanics::micromechanics::kernels::openmp_solver {
  * If the domain has walls, a sub-agent that ends the step outside the domain is put back on the face
  * it crossed. The wall force normally keeps sub-agents inside (see domain_wall.h); this is the guard
  * for a push or a noise kick stronger than the wall. wall_stops() counts how often it was needed.
+ *
+ * After the move, the time left of every ramp after a split (see environment::grow_cell) goes down by
+ * the timestep; a ramp with no time left ends, and its two sub-agents interact as any other pair.
  */
 class position_solver : private generic_agent_solver<agent>, private generic_agent_solver<cell>
 {
@@ -36,6 +40,8 @@ class position_solver : private generic_agent_solver<agent>, private generic_age
 	index_t step_ = 0;
 
 	index_t wall_stops_ = 0;
+
+	static void advance_split_ramps(agent_data& data, real_t timestep);
 
 public:
 	// Number of times a sub-agent was put back on a wall, summed over all updates and axes

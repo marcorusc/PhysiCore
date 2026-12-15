@@ -35,6 +35,12 @@ public:
 	index_t& cell_index() override;
 
 	std::span<real_t> velocity() override;
+
+	index_t& size_increments() override;
+
+	index_t split_partner() const override;
+
+	real_t split_ramp_time() const override;
 };
 
 #ifdef _MSC_VER

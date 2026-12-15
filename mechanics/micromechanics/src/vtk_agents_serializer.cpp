@@ -10,6 +10,7 @@
 #include <vtkPointData.h>
 #include <vtkPoints.h>
 
+#include "micromechanics/element_size.h"
 #include "micromechanics/vtk_serializer.h"
 
 namespace physicore::mechanics::micromechanics {
@@ -47,6 +48,10 @@ vtk_agents_serializer::vtk_agents_serializer(std::string_view output_dir)
 	velocity_array->SetNumberOfComponents(3);
 	unstructured_grid->GetPointData()->AddArray(velocity_array);
 
+	size_array->SetName("size");
+	size_array->SetNumberOfComponents(1);
+	unstructured_grid->GetPointData()->AddArray(size_array);
+
 	writer->SetInputData(unstructured_grid);
 	writer->SetCompressorTypeToNone();
 }
@@ -67,6 +72,7 @@ void vtk_agents_serializer::serialize(const environment& e, real_t current_time)
 	cell_index_array->SetNumberOfTuples(agents_count);
 	cell_type_array->SetNumberOfTuples(agents_count);
 	velocity_array->SetNumberOfTuples(agents_count);
+	size_array->SetNumberOfTuples(agents_count);
 
 	for (vtkIdType id = 0; id < agents_count; ++id)
 	{
@@ -82,6 +88,7 @@ void vtk_agents_serializer::serialize(const environment& e, real_t current_time)
 		cell_index_array->SetValue(id, has_cell ? static_cast<vtkIdType>(cell_index) : -1);
 		cell_type_array->SetValue(id, has_cell ? static_cast<vtkIdType>(cells.type_indices[cell_index]) : -1);
 		velocity_array->SetTuple(id, padded(data.velocities, i, dims).data());
+		size_array->SetValue(id, element_size(data.size_increments[i], e.params.growth_granularity));
 	}
 
 	unstructured_grid->SetPoints(points);
